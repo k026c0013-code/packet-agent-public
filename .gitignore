@@ -1,0 +1,24 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Output
+out/
+
+# Course materials and Packet Tracer files (not published)
+assignments/
+*.pkt
+HANDOFF.md
+
+# Secrets
+.env
+.env.*
+
+# Unrelated copy of httpx's CLI (not part of this project)
+/main.py
+
+# OS
+desktop.ini
+Thumbs.db

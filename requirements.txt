@@ -1,0 +1,10 @@
+# Windows only (Packet Tracer GUI automation). Install inside .venv:
+#   .venv\Scripts\Activate.ps1 ; pip install -r requirements.txt
+mss==10.2.0            # screenshots
+PyGetWindow==0.0.9     # find / move windows
+pywinauto==0.6.9       # UI Automation: tabs, buttons, the CLI scrollbar
+comtypes==1.4.17       # used by pywinauto
+pywin32==312           # Word COM for the PDF (make_report.py)
+python-docx==1.2.0     # the Word file (make_report.py)
+ollama==0.6.3          # local LLM client (extract_config.py)
+pydantic==2.14.1       # schema check of the LLM output (extract_config.py)
