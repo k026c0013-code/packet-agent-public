@@ -1,9 +1,9 @@
 """Build an assignment network from a declarative spec (devices, cables, addresses, services).
 
 Usage (Packet Tracer open with loader.js answering; see start_pt.py):
-    python build_spec.py s1234567 --ex 2-1       # 演習課題 (screenshots -> shoot_all.py --ex 2-1)
-    python build_spec.py s1234567 --ex p3-4      # 実習課題 (workspace .pkt -> save_pkt.py)
-    python build_spec.py s1234567 --ex 3-3 --keep   # do not delete the devices first
+    python build_spec.py S1234567 --ex 2-1       # 演習課題 (screenshots -> shoot_all.py --ex 2-1)
+    python build_spec.py S1234567 --ex p3-4      # 実習課題 (workspace .pkt -> save_pkt.py)
+    python build_spec.py S1234567 --ex 3-3 --keep   # do not delete the devices first
 
 Specs come from the assignment texts and the attached layout drawings / handouts in
 assignments/attachments/ (not included in this repository). "{sid}" is the student id.
@@ -19,9 +19,12 @@ import re
 import sys
 import time
 
-from send_cmd import OUT, run
+from send_cmd import OUT, run, speed_up_loader
 
 STRAIGHT, CROSS, CONSOLE = 8100, 8101, 8108
+# Serial cable: the FIRST port given to createLink is the DCE end (checked 2026-12-01 with two
+# 819HGW: A Serial0 "DCE V.35", B "DTE V.35"), i.e. the Serial DCE cable plugged in from A.
+SERIAL_DCE = 8106
 M24 = "255.255.255.0"
 
 
@@ -156,7 +159,93 @@ SPECS = {
         "pings": [["cl_{sid}-01", "192.168.7.251"], ["cl_{sid}-01", "192.168.8.254"],
                   ["cl_{sid}-01", "192.168.8.251"]],
     },
+    # 〔実習課題7-1〕スタティックルートとシリアル接続 (pt_7-1_<sid>, handout jisshu_7-1.pdf):
+    # EastRT / WestRT (display name = hostname) joined Serial0 - Serial0 with the Serial DCE
+    # cable from EastRT (DCE: clock rate 64000, bandwidth 64), 172.16.0.0/16 (.254 / .253).
+    # G0 - Switch G0/1; PC Fa0 - Switch Fa0/1; console RT - PC RS 232. Static routes as on p.5.
+    # Assumption: the handout's "819GW" for WestRT is taken as 819HGW (Packet Tracer 9.0 has
+    # only 819HGW and 819HG-4G-IOX; "819GW" is read as the H dropped). Switch names as drawn.
+    "p7-1": {
+        "devices": [router("EastRT", 380, 110, "819HGW"), router("WestRT", 760, 110, "819HGW"),
+                    switch("Switch1", 380, 250), switch("Switch2", 760, 250),
+                    pc("cle_{sid}-01", 300, 400), pc("clw_{sid}-02", 840, 400)],
+        "links": [["EastRT", "Serial0", "WestRT", "Serial0", SERIAL_DCE],
+                  ["EastRT", "GigabitEthernet0", "Switch1", "GigabitEthernet0/1", STRAIGHT],
+                  ["WestRT", "GigabitEthernet0", "Switch2", "GigabitEthernet0/1", STRAIGHT],
+                  ["cle_{sid}-01", "FastEthernet0", "Switch1", "FastEthernet0/1", STRAIGHT],
+                  ["clw_{sid}-02", "FastEthernet0", "Switch2", "FastEthernet0/1", STRAIGHT],
+                  ["EastRT", "Console", "cle_{sid}-01", "RS 232", CONSOLE],
+                  ["WestRT", "Console", "clw_{sid}-02", "RS 232", CONSOLE]],
+        "static": {"cle_{sid}-01": ["192.168.1.1", M24, "192.168.1.254"],
+                   "clw_{sid}-02": ["192.168.2.1", M24, "192.168.2.254"]},
+        "routers": {
+            "EastRT": {"hostname": "EastRT",
+                       "ports": [["GigabitEthernet0", "192.168.1.254", M24],
+                                 ["Serial0", "172.16.0.254", "255.255.0.0"]],
+                       "if_extra": {"Serial0": ["clock rate 64000", "bandwidth 64"]},
+                       "extra": ["ip route 192.168.2.0 255.255.255.0 172.16.0.253"]},
+            "WestRT": {"hostname": "WestRT",
+                       "ports": [["GigabitEthernet0", "192.168.2.254", M24],
+                                 ["Serial0", "172.16.0.253", "255.255.0.0"]],
+                       "extra": ["ip route 192.168.1.0 255.255.255.0 172.16.0.254"]}},
+        "pings": [["cle_{sid}-01", "192.168.2.1"], ["clw_{sid}-02", "192.168.1.1"]],
+    },
 }
+
+
+def _spec_6_2():
+    """【演習課題6-2】RIPによるルーティング② (assignments/ex_6-2.txt, drawing
+    attachments/ex_6-2_haichi.pdf, 2026-11-24). CenterRT (4331) joins 本社 / 東京 / 大阪;
+    each site: router G0/1 - switch G0/1 (straight), switch F0/1 - PC F0 (straight), PC RS 232 -
+    router Console. Router links (cross): CenterRT G0/0/0 - RT_Honsya G0/0 (172.18/16),
+    CenterRT G0/0/2 - RT_Tokyo G0/2 (172.16/16), CenterRT G0/0/1 - RT_Osaka G0/2 (172.17/16),
+    RT_Tokyo G0/0 - RT_Sapporo G0/0 (192.168.2/24: the text says 大阪と札幌間, but the drawing
+    and the .253 port list only fit Tokyo - Sapporo), RT_Osaka G0/0 - RT_Fukuoka G0/0 (.5/24).
+    Hosts .50, routers .254 except the .253 ports the text lists. The text writes both
+    RT_Honnsya (device list) and RT_Honsya (addresses, ③, drawing): RT_Honsya is used. The
+    drawing's "RT-Fukuoka" is RT_Fukuoka as in the text. RIP v2, no auto-summary."""
+    M16 = "255.255.0.0"
+    G = "GigabitEthernet"
+    # name, model, (x, y), PC prefix, switch, LAN third octet, extra ports
+    sites = [
+        ("RT_Honsya", "1941", (900, 110), "PC", "SW-01", 0, (1020, 200), (1150, 130),
+         [[G + "0/0", "172.18.0.253", M16]]),
+        ("RT_Sapporo", "1941", (190, 300), "PCSA", "SWSA-01", 1, (300, 390), (100, 470),
+         [[G + "0/0", "192.168.2.253", M24]]),
+        ("RT_Tokyo", "2911", (565, 300), "PCTO", "SWTO-01", 3, (665, 390), (500, 470),
+         [[G + "0/0", "192.168.2.254", M24], [G + "0/2", "172.16.0.253", M16]]),
+        ("RT_Osaka", "2911", (955, 310), "PCOS", "SWOS-01", 4, (850, 400), (1040, 470),
+         [[G + "0/0", "192.168.5.254", M24], [G + "0/2", "172.17.0.253", M16]]),
+        ("RT_Fukuoka", "1941", (1330, 310), "PCFU", "SWFU-01", 6, (1225, 390), (1430, 470),
+         [[G + "0/0", "192.168.5.253", M24]]),
+    ]
+    devices = [router("CenterRT", 745, 220, "ISR4331")]
+    links = [["CenterRT", G + "0/0/0", "RT_Honsya", G + "0/0", CROSS],
+             ["CenterRT", G + "0/0/2", "RT_Tokyo", G + "0/2", CROSS],
+             ["CenterRT", G + "0/0/1", "RT_Osaka", G + "0/2", CROSS],
+             ["RT_Tokyo", G + "0/0", "RT_Sapporo", G + "0/0", CROSS],
+             ["RT_Osaka", G + "0/0", "RT_Fukuoka", G + "0/0", CROSS]]
+    static, routers = {}, {}
+    routers["CenterRT"] = {"hostname": "CenterRT", "rip": True,
+                           "ports": [[G + "0/0/0", "172.18.0.254", M16],
+                                     [G + "0/0/1", "172.17.0.254", M16],
+                                     [G + "0/0/2", "172.16.0.254", M16]]}
+    for name, model, (x, y), pre, sw, lan, (sx, sy), (px, py), extra in sites:
+        pcn = pre + "_{sid}-01"
+        devices += [router(name, x, y, model), switch(sw, sx, sy), pc(pcn, px, py)]
+        links += [[name, G + "0/1", sw, G + "0/1", STRAIGHT],
+                  [pcn, "FastEthernet0", sw, "FastEthernet0/1", STRAIGHT],
+                  [name, "Console", pcn, "RS 232", CONSOLE]]
+        static[pcn] = [f"192.168.{lan}.50", M24, f"192.168.{lan}.254"]
+        routers[name] = {"hostname": name, "rip": True,
+                         "ports": [[G + "0/1", f"192.168.{lan}.254", M24]] + extra}
+    return {"devices": devices, "links": links, "static": static, "routers": routers,
+            "rip_wait": 60}
+
+
+SPECS["6-2"] = _spec_6_2()
+
+# 6-3 and new exercises: exercises.py (the network is EX[...]["network"], 2026-11-25)
 
 JS_BUILD = r"""
 var CFG = __CFG__;
@@ -187,7 +276,7 @@ function build() {
       });
     })(k, CFG.static[k]);
   }
-  // DHCP clients are switched on later, one at a time (renew_until): all at once, the server
+  // DHCP clients are switched on later, one at a time (renew_parallel): all at once, the server
   // leased the same address twice (p3-4, 2026-11-10)
   for (k in CFG.dhcp_servers) {
     (function (name, c) {
@@ -199,6 +288,10 @@ function build() {
         pool.setDefaultRouter(c.gw);
         pool.setStartIp(c.start);
         pool.setEndIp(c.end);  // setMaxUsers left the next address stuck: .2 leased twice (p3-4, 2026-11-10)
+        // ...but setEndIp alone leaves "Max User" at 245 on the DHCP page (ex_6-3 ②, 2026-11-25:
+        // the text asks for the range .11-.13). With the PCs renewed one at a time (renew_parallel)
+        // max users = the pool size is safe; c.maxUsers is set only by specs that ask for it.
+        if (c.maxUsers) { pool.setMaxUsers(c.maxUsers); }
         proc.setEnable(true);
       });
     })(k, CFG.dhcp_servers[k]);
@@ -219,6 +312,16 @@ function build() {
         try { dev.getProcess("HttpsServer").setHttpsEnable(true); } catch (e) { LOG.push("https: " + e); }
       });
     })(k, CFG.http[k]);
+  }
+  var off = CFG.http_off || [];  // ex_6-3: Web only on the one server the text names
+  for (i = 0; i < off.length; i++) {
+    (function (name) {
+      safe("http off " + name, function () {
+        var dev = net.getDevice(name);
+        dev.getProcess("HttpServer").setEnable(false);
+        try { dev.getProcess("HttpsServer").setHttpsEnable(false); } catch (e) { LOG.push("https off: " + e); }
+      });
+    })(off[i]);
   }
   return "BUILT|" + LOG.join(" ; ");
 }
@@ -243,8 +346,18 @@ for (var k = 0; k < n.getDeviceCount(); k++) {
 """
 
 
+def all_specs():
+    """SPECS plus the networks written in exercises.py (imported here: exercises imports this
+    module for the device helpers)."""
+    from exercises import EX
+
+    return {**SPECS, **{k: e["network"] for k, e in EX.items() if e.get("network")}}
+
+
 def fill(obj, sid, date):
-    """Replace {sid} / {date} in every string of the spec."""
+    """Replace {sid} / {date} in every string of the spec ({sid}: screen.name_id)."""
+    from screen import name_id
+    sid = name_id(sid)
     if isinstance(obj, str):
         return obj.replace("{sid}", sid).replace("{date}", date)
     if isinstance(obj, list):
@@ -254,34 +367,36 @@ def fill(obj, sid, date):
     return obj
 
 
-def configure_router(name, cfg):
-    """Console commands of the handouts: [hostname], each port, write. Returns PASS/FAIL."""
-    import pt_gui
+def fast_forward(times=1):
+    """Packet Tracer's "Fast Forward Time" (the realtime toolbar's ⏩): each call moves the
+    simulation clock about 30 s on at once (measured 2026-11-24: 6446555 -> 6476638 ms in 1 s).
+    Used instead of real waits for router boot, link-up / spanning tree, DHCP and RIP."""
+    for _ in range(times):
+        run("ipc.appWindow().getRealtimeToolbar().fastForwardTime(); 'ff'")
 
-    for _ in range(60):  # wait for the boot to reach the setup question (see build_network)
-        if "[yes/no]:" in pt_gui.output(name) or pt_gui.prompt(name).strip().endswith((">", "#")):
-            break
-        time.sleep(1)
-    if not pt_gui.ready_privileged(name):
-        print(f"{name}: could not reach the # prompt")
-        return False
+
+def router_cmds(cfg):
     cmds = ["configure terminal"]
     if cfg.get("hostname"):
         cmds.append(f"hostname {cfg['hostname']}")
     for port, ip, mask in cfg["ports"]:
-        cmds += [f"interface {port}", f"ip address {ip} {mask}", "no shutdown", "exit"]
-    cmds.append("end")
-    for cmd in cmds:
-        pt_gui.send(name, cmd)
-        time.sleep(1.0)
-    pt_gui.send(name, "")
-    time.sleep(1.0)
-    pt_gui.send(name, "write")
-    time.sleep(4)
+        cmds += [f"interface {port}"] + cfg.get("if_extra", {}).get(port, [])
+        cmds += [f"ip address {ip} {mask}", "no shutdown", "exit"]
+    if cfg.get("rip"):  # ex_6-2: v2 + no auto-summary, every connected network
+        cmds += ["router rip", "version 2", "no auto-summary"]
+        cmds += [f"network {ipaddress.ip_network(f'{ip}/{mask}', strict=False).network_address}"
+                 for _port, ip, mask in cfg["ports"]]
+    cmds += cfg.get("extra", [])  # p7-1: ip route ...
+    return cmds + ["end"]
+
+
+def check_router(name, cfg):
+    import pt_gui
+
     out = pt_gui.output(name)
     _, host = run(f"ipc.network().getDevice({json.dumps(name)}).getHostName()")
     got = []
-    for port, ip, _mask in cfg["ports"]:
+    for port, _ip, _mask in cfg["ports"]:
         _, v = run(f"ipc.network().getDevice({json.dumps(name)}).getPort({json.dumps(port)}).getIpAddress()")
         got.append(v.strip())
     saved = "[OK]" in out[-300:]
@@ -292,25 +407,206 @@ def configure_router(name, cfg):
             and saved and not errors)
 
 
-def renew_until(clients, tries=8, interval=15):
-    """Turn on DHCP one PC at a time and wait for its address before the next one: when the
-    PCs asked together, the Packet Tracer server leased the same address twice (2026-11-10)."""
-    def ip_of(c):
-        _, v = run(f"ipc.network().getDevice({json.dumps(c)}).getPort('FastEthernet0').getIpAddress()")
-        return v.strip()
+JS_CLI_STATE = r"""
+var N = __NAMES__, R = {};
+N.forEach(function (n) {
+  var c = ipc.network().getDevice(n).getCommandLine();
+  var o = String(c.getOutput());
+  R[n] = [String(c.getPrompt()), o.slice(-600)];
+});
+JSON.stringify(R);
+"""
 
-    ips = {}
+JS_CLI_SEND = r"""
+var L = __LISTS__, k = 0;
+for (var n in L) {
+  var c = ipc.network().getDevice(n).getCommandLine();
+  L[n].forEach(function (x) { c.enterCommand(x); k++; });
+}
+'sent ' + k;
+"""
+
+JS_ROUTER_CHECK = r"""
+var W = __WANT__, R = {};
+for (var n in W) {
+  var d = ipc.network().getDevice(n), o = String(d.getCommandLine().getOutput());
+  var ips = W[n].map(function (p) { return String(d.getPort(p).getIpAddress()); });
+  var errs = o.split("\n").filter(function (l) { return /^\s*% (Invalid|Incomplete|Ambiguous)/.test(l); });
+  var w = o.lastIndexOf("#write");
+  R[n] = {host: String(d.getHostName()), ips: ips, saved: w >= 0 && o.indexOf("[OK]", w) >= 0, errors: errs};
+}
+JSON.stringify(R);
+"""
+
+
+def cli_state(names):
+    """{name: (prompt, last 600 characters of the console)} for many devices in one call."""
+    status, body = run(JS_CLI_STATE.replace("__NAMES__", json.dumps(list(names))), timeout=60)
+    return json.loads(body) if status == "OK" else {}
+
+
+def cli_send(lists):
+    """Type several commands into several consoles in one call. Packet Tracer runs each
+    enterCommand to the end before the next (checked 2026-11-25: configure terminal ->
+    interface -> description -> end -> show running-config in one call, all in order)."""
+    return run(JS_CLI_SEND.replace("__LISTS__", json.dumps(lists, ensure_ascii=False)), timeout=60)
+
+
+def ready_all(names, timeout=90):
+    """pt_gui.ready_privileged for every router at once: one call reads all consoles, one call
+    answers them (the setup question -> "no", "Press RETURN" -> Enter, ">" -> enable).
+    Before 2026-11-25 this was one router after another, 19 s each."""
+    import pt_gui
+
+    start = time.time()
+    not_before = {n: 0.0 for n in names}
+    while time.time() - start < timeout:
+        state = cli_state(names)
+        todo = {}
+        now = time.time()
+        for n in names:
+            p, out = state.get(n, ["", ""])
+            p = p.strip()
+            if p.endswith("#") or now < not_before[n]:
+                continue
+            if pt_gui.dialog_pending(out):
+                todo[n], wait = ["no"], 1.0
+            elif p.endswith(">"):
+                todo[n], wait = ["enable"], 0.3
+            else:  # idle lock / "Press RETURN to get started" / still printing
+                todo[n], wait = [""], 0.5
+            not_before[n] = now + wait
+        if all(state.get(n, [""])[0].strip().endswith("#") for n in names):
+            return list(names)
+        if todo:
+            cli_send(todo)
+        time.sleep(0.2)
+    state = cli_state(names)
+    return [n for n in names if state.get(n, [""])[0].strip().endswith("#")]
+
+
+def configure_routers(routers, gap=0.6):
+    """All routers at once. 2026-11-24: command i to every router in turn (102 s for 6-3 in
+    loader round trips). 2026-11-25: one call reads all consoles, one call sends every router
+    its whole list (they run in order), one call checks: a few seconds."""
+    t = time.time()
+    rounds = 0
+    for _ in range(20):
+        state = cli_state(routers)
+        if all("[yes/no]:" in out or p.strip().endswith((">", "#")) for p, out in state.values()) \
+                and len(state) == len(routers):
+            break
+        fast_forward()
+        rounds += 1
+    print(f"  [time] boot wait {time.time() - t:.1f} s ({rounds} fast forwards)", flush=True)
+    t = time.time()
+    results = {}
+    ready = ready_all(list(routers))
+    for n in routers:
+        if n not in ready:
+            print(f"{n}: could not reach the # prompt")
+            results["router " + n] = False
+    print(f"  [time] all routers to the # prompt {time.time() - t:.1f} s", flush=True)
+    t = time.time()
+    cli_send({n: router_cmds(routers[n]) + ["write"] for n in ready})
+    print(f"  [time] commands to all routers {time.time() - t:.1f} s", flush=True)
+    t = time.time()
+    want = {n: [p[0] for p in routers[n]["ports"]] for n in ready}
+    for _ in range(25):
+        status, body = run(JS_ROUTER_CHECK.replace("__WANT__", json.dumps(want)), timeout=60)
+        got = json.loads(body) if status == "OK" else {}
+        if got and all(g["saved"] for g in got.values()):
+            break
+        time.sleep(0.2)
+    for n in ready:
+        g = got.get(n, {"host": "", "ips": [], "saved": False, "errors": ["no answer"]})
+        cfg = routers[n]
+        print(f"{n}: hostname={g['host']} ips={g['ips']} saved={g['saved']} errors={g['errors']}")
+        results["router " + n] = (g["host"] == (cfg.get("hostname") or g["host"])
+                                  and g["ips"] == [p[1] for p in cfg["ports"]]
+                                  and g["saved"] and not g["errors"])
+    print(f"  [time] write + check {time.time() - t:.1f} s", flush=True)
+    return results
+
+
+def dhcp_groups(clients, links, servers):
+    """Clients grouped by the DHCP server on their switch. Within a group they still ask one at
+    a time (a server leased one address twice when its PCs asked together, 2026-11-10); groups
+    on different servers ask at the same time. A client with no server on its switch (relay)
+    goes into one shared group, so those stay one at a time."""
+    switch_of = {}
+    for a, _pa, b, _pb, *_ in links:
+        switch_of.setdefault(a, set()).add(b)
+        switch_of.setdefault(b, set()).add(a)
+    groups = {}
     for c in clients:
-        run(f"ipc.network().getDevice({json.dumps(c)}).getPort('FastEthernet0').setDhcpClientFlag(true); 'ok'")
-        for i in range(tries):
-            time.sleep(3 if i == 0 else interval)
-            ips[c] = ip_of(c)
-            if ips[c] and ips[c] != "0.0.0.0":
-                break
-            run(f"ipc.network().getDevice({json.dumps(c)}).getCommandLine().enterCommand('ipconfig /renew'); 'ok'")
-        print(f"dhcp {c}: {ips[c]}", flush=True)
-    good = [v for v in ips.values() if v and v != "0.0.0.0"]
-    return len(good) == len(clients) and len(set(good)) == len(good)
+        sv = sorted(s for s in servers for sw in switch_of.get(c, ()) if s in switch_of.get(sw, ()))
+        groups.setdefault(sv[0] if len(sv) == 1 else "", []).append(c)
+    return list(groups.values())
+
+
+JS_DHCP_ON = r"""
+__NAMES__.forEach(function (n) {
+  ipc.network().getDevice(n).getPort('FastEthernet0').setDhcpClientFlag(true);
+}); 'on';
+"""
+
+JS_IPS = r"""
+var R = {};
+__NAMES__.forEach(function (n) { R[n] = String(ipc.network().getDevice(n).getPort('FastEthernet0').getIpAddress()); });
+JSON.stringify(R);
+"""
+
+JS_RENEW = r"""
+__NAMES__.forEach(function (n) { ipc.network().getDevice(n).getCommandLine().enterCommand('ipconfig /renew'); }); 'renew';
+"""
+
+
+def renew_parallel(groups, tries=8):
+    """DHCP for several groups at once (one PC at a time within a group): each round turns on DHCP for the next PC of
+    every group, fast forwards the clock once and reads every address in one call."""
+    queues = [list(g) for g in groups]
+    ips, waited = {}, {}
+    heads = []
+    while any(queues) or heads:
+        new = []
+        for q in queues:
+            if q and not any(h in q[:1] for h in heads) and q[0] not in waited:
+                new.append(q[0])
+        if new:
+            run(JS_DHCP_ON.replace("__NAMES__", json.dumps(new)))
+            for c in new:
+                waited[c] = 0
+            heads += new
+        fast_forward()
+        status, body = run(JS_IPS.replace("__NAMES__", json.dumps(heads)))
+        got = json.loads(body) if status == "OK" else {}
+        retry = []
+        for c in list(heads):
+            ip = got.get(c, "")
+            if ip and ip != "0.0.0.0":
+                ips[c] = ip
+                heads.remove(c)
+                for q in queues:
+                    if q and q[0] == c:
+                        q.pop(0)
+                print(f"dhcp {c}: {ip}", flush=True)
+                continue
+            waited[c] += 1
+            if waited[c] >= tries:
+                print(f"dhcp {c}: no address", flush=True)
+                ips[c] = ""
+                heads.remove(c)
+                for q in queues:
+                    if q and q[0] == c:
+                        q.pop(0)
+            else:
+                retry.append(c)
+        if retry:
+            run(JS_RENEW.replace("__NAMES__", json.dumps(retry)))
+    good = [v for v in ips.values() if v]
+    total = sum(len(g) for g in groups)
+    return len(good) == total and len(set(good)) == len(good)
 
 
 def ping_ok(src, dst, tries=6, interval=12):
@@ -329,21 +625,27 @@ def ping_ok(src, dst, tries=6, interval=12):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("sid")
-    ap.add_argument("--ex", required=True, choices=sorted(SPECS))
+    ap.add_argument("--ex", required=True, choices=sorted(all_specs()))
     ap.add_argument("--keep", action="store_true", help="do not delete the existing devices")
     args = ap.parse_args()
+    from screen import check_sid
+    if check_sid(args.sid):
+        print("stop: " + check_sid(args.sid))
+        return 1
     if not re.fullmatch(r"[A-Za-z0-9]+", args.sid):
         print("student id must be letters/digits only")
         return 1
     spec = {"static": {}, "dhcp_clients": [], "dhcp_servers": {}, "http": {}, "routers": {},
-            "pings": []}
-    spec.update(SPECS[args.ex])
+            "pings": [], "rip_wait": 0}
+    spec.update(all_specs()[args.ex])
     spec = fill(spec, args.sid, time.strftime("%Y/%-m/%-d") if sys.platform != "win32"
                 else time.strftime("%Y/%#m/%#d"))
     for ip in [s[0] for s in spec["static"].values()]:
         ipaddress.ip_address(ip)  # catch typos in the spec
 
     results = {}
+    t_start = time.time()
+    speed_up_loader()
     if not args.keep:
         status, body = run(JS_RESET, timeout=60)
         print("reset:", status, body)
@@ -353,16 +655,39 @@ def main():
     for c in spec["dhcp_servers"].values():
         c["end"] = str(ipaddress.ip_address(c["start"]) + c["max"] - 1)
     js_cfg = {k: spec[k] for k in ("devices", "links", "static", "dhcp_clients", "dhcp_servers", "http")}
+    js_cfg["http_off"] = spec.get("http_off", [])
+    # ex_7-2: an SFP port has no link until its module is in, so those links come after add_sfp
+    sfp = spec.get("sfp")
+    late = []
+    if sfp:
+        on_sfp = lambda l: (l[0] in sfp["routers"] and l[1] == sfp["port"]) or \
+            (l[2] in sfp["routers"] and l[3] == sfp["port"])  # noqa: E731
+        late = [l for l in spec["links"] if on_sfp(l)]
+        js_cfg["links"] = [l for l in spec["links"] if not on_sfp(l)]
     status, body = run(JS_BUILD.replace("__CFG__", json.dumps(js_cfg, ensure_ascii=False)), timeout=90)
     print("build:", status, body)
     results["build"] = status == "OK" and body.startswith("BUILT") and "error" not in body \
         and "failed" not in body
-    for name, cfg in spec["routers"].items():
-        results["router " + name] = configure_router(name, cfg)
-    print("waiting 40 s for the links (switch ports take ~30 s)", flush=True)
-    time.sleep(40)
+    if sfp:
+        from build_network import add_sfp, make_link
+        for name in sfp["routers"]:
+            results["sfp " + name] = add_sfp(name, sfp["model"])
+        for l in late:
+            results["link " + " ".join(l[:4])] = make_link(*l)
+    times = {"reset + devices + cables": time.time() - t_start}
+    t = time.time()
+    results.update(configure_routers(spec["routers"]))
+    times["routers"] = time.time() - t
+    print(f"routers configured in {times['routers']:.0f} s", flush=True)
+    t = time.time()
+    # links (switch ports ~30 s) and RIP: fast forward instead of the old real 40 s (+ rip_wait)
+    fast_forward(2 + (spec.get("rip_wait", 0) + 29) // 30)
+    times["links + RIP wait"] = time.time() - t
+    t = time.time()
     if spec["dhcp_clients"]:
-        results["dhcp"] = renew_until(spec["dhcp_clients"])
+        results["dhcp"] = renew_parallel(dhcp_groups(spec["dhcp_clients"], spec["links"],
+                                                     spec["dhcp_servers"]))
+    times["dhcp"] = time.time() - t
     for src, dst in spec["pings"]:
         results[f"ping {src}->{dst}"] = ping_ok(src, dst)
     status, body = run('ipc.appWindow().getActiveWorkspace().getLogicalWorkspace()'
@@ -370,9 +695,13 @@ def main():
     if status == "OK":
         (OUT / "topology.png").write_bytes(bytes(int(x) & 0xFF for x in body.split(",")))
     results["image"] = status == "OK"
+    times["total"] = time.time() - t_start
     print("---- summary")
     for k, v in results.items():
         print(f"{'PASS' if v else 'FAIL'}  {k}")
+    print("---- time")
+    for k, v in times.items():
+        print(f"{v:6.0f} s  {k}")
     return 0 if all(results.values()) else 2
 
 

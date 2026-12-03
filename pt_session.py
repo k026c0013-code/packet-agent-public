@@ -42,6 +42,12 @@ def check(pkt, timeout=120):
         if wins:
             time.sleep(12)  # the script-access question comes a little after the title
             texts = [t for t, _ in message_boxes(wins[0])]
+            from screen import bring_to_front
+            try:  # 2026-12-01: the terminal was in front and the shot showed no network
+                bring_to_front(type("W", (), {"_hWnd": wins[0].handle})())  # wants a pygetwindow-like object
+                time.sleep(1)
+            except Exception as e:
+                print("could not bring Packet Tracer to the front:", e)
             import mss
             import mss.tools
             from screen import OUT

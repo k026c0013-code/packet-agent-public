@@ -11,9 +11,30 @@ OUT = Path(__file__).resolve().parent / "out"
 _dpi_set = False
 
 
+def name_id(sid):
+    """What goes into device names for "XXXX" (自分の学生番号). 2026-12-01: the teacher marked
+    ex_6-2 and ex_7-2 "PCの表示名が課題の指示通りに設定できていませんでした"; the worked example
+    names the PC pc_0000_01 (four digits), and the user says the 学生番号 is 0000 (the last four
+    digits of the 学籍番号 S1234567, which stays in the file names). Set by the environment
+    variable PA_NAME_ID (e.g. 0000); without it the names keep the full id as before."""
+    import os
+    return os.environ.get("PA_NAME_ID") or sid
+
+
+def check_sid(sid):
+    """The student number goes into device names upper case (S1234567; the user, 2026-11-24:
+    ex_6-1 was first built with s1234567 and had to be rebuilt). File names are made lower case
+    separately (the assignments name them ex_X-Y_kXXXcXXXX.pdf). Returns an error or None."""
+    import re
+    if re.fullmatch(r"k\d{3}c\d{4}", sid):
+        return f"student number must be upper case in device names: use {sid.upper()} (not {sid})"
+    return None
+
+
 def evidence_dir(sid, ex="3-4"):
     """ex_3-4 keeps its original folder name; other assignments get their own folder so their
-    manifests do not mix with it."""
+    manifests do not mix with it. Lower case, like the submission file names."""
+    sid = sid.lower()
     return OUT / (f"evidence_{sid}" if ex == "3-4" else f"evidence_ex{ex}_{sid}")
 
 
@@ -75,7 +96,7 @@ def keep_awake(on=True):
     ctypes.windll.kernel32.SetThreadExecutionState(flags)
 
 
-def bring_to_front(w, settle=0.6):
+def bring_to_front(w, settle=0.2):  # was 0.6 s; it is in front already when this waits (2026-11-25)
     """Bring a pygetwindow window to the foreground. Returns True if it really is in front.
 
     Windows refuses SetForegroundWindow from a background process (the terminal keeps focus)
@@ -170,7 +191,7 @@ def find_view_rect(pt_window, view_w, view_h):
     return candidates[0][1], candidates[0][0], candidates
 
 
-def capture_window(key, filename=None, settle=1.0):
+def capture_window(key, filename=None, settle=0.4):  # was 1.0 s (2026-11-25)
     """Bring the first window whose title contains `key` to the front and save it as PNG.
 
     Returns the saved path, or None when no window matches.

@@ -1,11 +1,11 @@
 """Build the submission Word file from the evidence screenshots and convert it to PDF.
 
 Usage (after `python shoot_all.py <sid>` has passed all 20 items):
-    python make_report.py s1234567
-    python make_report.py s1234567 --title "演習3-4  s1234567  氏名"   # optional first line
+    python make_report.py S1234567
+    python make_report.py S1234567 --title "演習3-4  s1234567  氏名"   # optional first line
     python make_report.py 9999 --allow-fail                                    # draft with FAIL items
-    python make_report.py s1234567 --ex 3-2                                   # out/ex_3-2_<sid>.pdf, 7 items
-    python make_report.py s1234567 --ex 4-1                                   # out/ex_4-1_<sid>.pdf, 23 items
+    python make_report.py S1234567 --ex 3-2                                   # out/ex_3-2_<sid>.pdf, 7 items
+    python make_report.py S1234567 --ex 4-1                                   # out/ex_4-1_<sid>.pdf, 23 items
 
 Reads out/evidence_<sid>/manifest.json. One item per page: the numbered caption (①..⑳) and the
 screenshot right under it (assignment: caption and image on the same page, Ctrl+Enter between
@@ -28,6 +28,15 @@ ITEM_COUNT = {"3-4": 20, "3-2": 7, "4-1": 23, "2-1": 4, "2-3": 7, "3-1": 3, "3-3
 # first line of page 1, a frame around every screenshot, page numbers. Titles are used when
 # --title is not given; the frame and the page numbers are always added.
 TITLES = {"5-1": "【演習課題5-1】RIPの導入②", "5-2": "【演習課題5-2】モジュールの追加"}
+# The captions of these carry their own circled number (one number covers several shots).
+MARK_IN_TITLE = set()
+# 6-1 on: one table per exercise (exercises.py) gives the title, the count and the marks
+from exercises import EX as _EX, make_plan as _make_plan  # noqa: E402
+
+for _k, _e in _EX.items():
+    ITEM_COUNT[_k] = len(_make_plan(_e["groups"], "S"))
+    TITLES[_k] = _e["title"]
+    MARK_IN_TITLE.add(_k)
 PAGE_W, PAGE_H, MARGIN = 210, 297, 18  # A4, mm
 CAPTION_MM = 22  # room left for the caption (and the optional title) above the image
 
@@ -95,7 +104,7 @@ MM_PER_PX = 0.15   # packed layout: 1072 px (a device window) = 161 mm, text rea
 LINE_MM = 7.5      # one caption / title line (游ゴシック 11 pt in Word), estimated high on purpose
 
 
-def build_docx_packed(items, docx_path, title=None):
+def build_docx_packed(items, docx_path, title=None, own_marks=False):
     """Several items on a page while they fit, as in the teacher's example for ex_5-1
     (grading: no needless pages; caption and its image stay on one page). A caption may have
     line breaks (the assignment's own). Returns the number of pages this layout expects."""
@@ -130,7 +139,7 @@ def build_docx_packed(items, docx_path, title=None):
         elif used > LINE_MM:  # not right under the title
             cap.paragraph_format.space_before = Pt(10)
             used += 4
-        run = cap.add_run(circled(e["no"]) + cap_lines[0])
+        run = cap.add_run(("" if own_marks else circled(e["no"])) + cap_lines[0])
         for line in cap_lines[1:]:
             run.add_break()
             run.add_text(line)
@@ -207,11 +216,12 @@ def main():
             return 2
         items = [e for e in items if e["file"] and Path(e["file"]).exists()]
 
-    docx_path = OUT / f"ex_{ex}_{sid}.docx"
-    pdf_path = OUT / f"ex_{ex}_{sid}.pdf"
+    # the assignment names the file ex_X-Y_kXXXcXXXX.pdf (lower case); device names keep S1234567
+    docx_path = OUT / f"ex_{ex}_{sid.lower()}.docx"
+    pdf_path = OUT / f"ex_{ex}_{sid.lower()}.pdf"
     expected = len(items)
     if ex in TITLES:  # the layout of the teacher's example
-        expected = build_docx_packed(items, docx_path, arg("--title") or TITLES[ex])
+        expected = build_docx_packed(items, docx_path, arg("--title") or TITLES[ex], ex in MARK_IN_TITLE)
     else:
         build_docx(items, docx_path, arg("--title"))
     print("docx:", docx_path)

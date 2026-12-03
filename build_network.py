@@ -3,11 +3,11 @@
 Usage (Packet Tracer must be open with loader.js running in the .pkt):
     python build_network.py 9999
     python build_network.py 9999 --skip-build     # only verify an existing network
-    python build_network.py s1234567 --reset     # delete every device in the window first
-    python build_network.py s1234567 --reset --config out/config_ex_3-4.json  # from extract_config.py
-    python build_network.py s1234567 --reset --ex 3-2   # ex_3-2: 1 switch, 4 PCs, 1 server
-    python build_network.py s1234567 --reset --ex 4-1   # ex_4-1: 2 ISR4331 + RIP, 2 PCs
-    python build_network.py s1234567 --reset --ex p4-1  # 実習4-1: + 2960s, SiteA/SiteB
+    python build_network.py S1234567 --reset     # delete every device in the window first
+    python build_network.py S1234567 --reset --config out/config_ex_3-4.json  # from extract_config.py
+    python build_network.py S1234567 --reset --ex 3-2   # ex_3-2: 1 switch, 4 PCs, 1 server
+    python build_network.py S1234567 --reset --ex 4-1   # ex_4-1: 2 ISR4331 + RIP, 2 PCs
+    python build_network.py S1234567 --reset --ex p4-1  # 実習4-1: + 2960s, SiteA/SiteB
 
 Flow: validate config -> build -> wait for DHCP (rule-based retry, bounded)
       -> ping -> save topology image -> write out/report.txt
@@ -197,7 +197,42 @@ P5_2_ADD = {
     "sfp_link": ["RouterB", "GigabitEthernet0/0/2", "RouterC", "GigabitEthernet0/0/1"],
     "join": ["RouterB", "172.19.0.1", "172.19.0.0/16"],
 }
-CONFIGS_4_1 = {"4-1": EX_4_1, "p4-1": P4_1, "5-1": EX_5_1, "p5-1": P5_1}
+# ex_6-1 (assignments/ex_6-1.txt, drawing attachments/ex_6-1_haichi.pdf, 2026-11-24): four
+# ISR4331 in a row Sapporo - Tokyo - Osaka - Fukuoka, RIP, one PC per router (crossover + console).
+# Ports from the drawing: G0/0/0 = the PC on every router; Sapporo G0/0/1 - Tokyo G0/0/1
+# (192.168.2.0/24); Tokyo G0/0/2 - Osaka G0/0/1 (4.0/24); Osaka G0/0/2 - Fukuoka G0/0/1 (6.0/24).
+# Tokyo and Osaka get an SFP module for G0/0/2 (the drawing says GLC-TC; Packet Tracer has
+# GLC-TE, as in ex_5-2). Each PC has its own name prefix (SA_/TO_/OS_/FU_<sid>-01).
+EX_6_1 = {
+    "routers": [
+        {"name": "Sapporo", "x": 360, "y": 130, "pc": 1, "pc_x": 220, "pc_name": "SA_{sid}-01",
+         "lan": ["GigabitEthernet0/0/0", "192.168.1.254", "192.168.1.0/24"],
+         "wan": ["GigabitEthernet0/0/1", "192.168.2.253", "192.168.2.0/24"]},
+        {"name": "Tokyo", "x": 580, "y": 130, "pc": 2, "pc_x": 700, "pc_name": "TO_{sid}-01",
+         "lan": ["GigabitEthernet0/0/0", "192.168.3.254", "192.168.3.0/24"],
+         "wan": ["GigabitEthernet0/0/1", "192.168.2.254", "192.168.2.0/24"],
+         "more": [["GigabitEthernet0/0/2", "192.168.4.254", "192.168.4.0/24"]]},
+        {"name": "Osaka", "x": 1020, "y": 130, "pc": 3, "pc_x": 890, "pc_name": "OS_{sid}-01",
+         "lan": ["GigabitEthernet0/0/0", "192.168.5.254", "192.168.5.0/24"],
+         "wan": ["GigabitEthernet0/0/1", "192.168.4.253", "192.168.4.0/24"],
+         "more": [["GigabitEthernet0/0/2", "192.168.6.254", "192.168.6.0/24"]]},
+        {"name": "Fukuoka", "x": 1240, "y": 130, "pc": 4, "pc_x": 1380, "pc_name": "FU_{sid}-01",
+         "lan": ["GigabitEthernet0/0/0", "192.168.7.254", "192.168.7.0/24"],
+         "wan": ["GigabitEthernet0/0/1", "192.168.6.253", "192.168.6.0/24"]},
+    ],
+    "pcs": {"1": ["192.168.1.100", "192.168.1.254"], "2": ["192.168.3.100", "192.168.3.254"],
+            "3": ["192.168.5.100", "192.168.5.254"], "4": ["192.168.7.100", "192.168.7.254"]},
+    "pc_name": "pc_{sid}_0{n}",  # not used: every router names its PC
+    "switch": None,
+    "rip_v2": True,
+    "no_ping_check": True,
+    "sfp": {"model": "GLC-TE", "routers": ["Tokyo", "Osaka"], "port": "GigabitEthernet0/0/2"},
+    # router-to-router crossover links, made after the SFP modules are in
+    "links": [["Sapporo", "GigabitEthernet0/0/1", "Tokyo", "GigabitEthernet0/0/1"],
+              ["Tokyo", "GigabitEthernet0/0/2", "Osaka", "GigabitEthernet0/0/1"],
+              ["Osaka", "GigabitEthernet0/0/2", "Fukuoka", "GigabitEthernet0/0/1"]],
+}
+CONFIGS_4_1 = {"4-1": EX_4_1, "p4-1": P4_1, "5-1": EX_5_1, "p5-1": P5_1, "6-1": EX_6_1}
 ADD_ONS = {"5-2": ("5-1", EX_5_2_ADD), "p5-2": ("p5-1", P5_2_ADD)}  # ex: (base ex, what to add)
 
 # ---- JavaScript templates (ES5 only: var / function). Placeholders are replaced. ----
@@ -304,7 +339,7 @@ function link(lw, a, pa, b, pb, type) {
   if (!lw.createLink(a, pa, b, pb, type)) { LOG.push("link failed: " + a + ":" + pa + " - " + b + ":" + pb); }
 }
 function addPc(lw, net, r, i) {
-  var pcName = CFG.pc_name.replace("{sid}", SID).replace("{n}", String(r.pc));
+  var pcName = (r.pc_name || CFG.pc_name).replace("{sid}", SID).replace("{n}", String(r.pc));
   var pcCfg = CFG.pcs[String(r.pc)];
   var sw = CFG.switch;
   net.getDevice(lw.addDevice(8, "PC-PT", r.pc_x || r.x, r.y + (sw ? 300 : 230))).setName(pcName);
@@ -332,7 +367,8 @@ function build() {
     net.getDevice(lw.addDevice(0, "ISR4331", r.x, r.y)).setName(r.name);
     addPc(lw, net, r, i);
   }
-  if (CFG.routers.length > 1) {  // an add-on with one router is joined by its sfp_link instead
+  // an add-on with one router is joined by its sfp_link instead; CFG.links: made from Python
+  if (CFG.routers.length > 1 && !CFG.links) {
     link(lw, CFG.routers[0].name, CFG.routers[0].wan[0], CFG.routers[1].name, CFG.routers[1].wan[0], 8101);
   }
   return "BUILT|" + LOG.join(" ; ");
@@ -508,11 +544,12 @@ def step_build(sid, cfg_nets, console=True):
 
 def step_dhcp(sid, cfg_nets, first_wait=40, tries=8, interval=15):
     pcs = pc_names(sid, cfg_nets)
-    log(f"dhcp: waiting {first_wait:d} s for links to come up")
-    time.sleep(first_wait)
+    log("dhcp: fast forward for the links to come up (was a real wait of %d s)" % first_wait)
+    fast_forward(2)
     for i in range(1, tries + 1):
         run(JS_RENEW.replace("__NAMES__", json.dumps(pcs)))
-        time.sleep(interval)
+        fast_forward()  # was a real wait of `interval` s
+        time.sleep(0.3)
         status, body = run(JS_GET_IPS.replace("__NAMES__", json.dumps(pcs)))
         log(f"dhcp try {i:d}/{tries:d}: {status} {body}")
         if status == "OK":
@@ -531,7 +568,8 @@ def step_ping(sid, cfg_nets):
     src = f"pc_{sid}_01"
     dst = cfg_nets[-1]["svrIp"]  # ex_3-4: the server on the other network
     run(JS_PING.replace("__SRC__", json.dumps(src)).replace("__DST__", dst))
-    time.sleep(15)
+    fast_forward()  # was a real 15 s
+    time.sleep(0.3)
     status, body = run(JS_OUTPUT.replace("__SRC__", json.dumps(src)))
     if status != "OK":
         log(f"ping: could not read output: {status} {body[:200]}")
@@ -571,37 +609,73 @@ def router_commands(r, rip_v2=True):
     return cmds
 
 
-def configure_router_4_1(r, rip_v2=True):
-    import pt_gui  # console helpers; the other profiles do not need them
+def fast_forward(times=1):
+    from build_spec import fast_forward as ff
+    ff(times)
 
-    name = r["name"]  # the Display Name, which getDevice uses (the prompt is "Router" until set)
-    # Wait for the boot to reach the setup question: an Enter sent earlier is taken as an
-    # empty answer ("% Please answer 'yes' or 'no'.", seen 2026-11-10 on Tokyo).
-    for _ in range(60):
-        if "[yes/no]:" in pt_gui.output(name) or pt_gui.prompt(name).strip().endswith((">", "#")):
+
+def save_cmds():
+    # "copy running-config startup-config" asks "Destination filename [startup-config]?":
+    # the empty command after it is the Enter that answers (IOS runs them in order, 2026-11-25)
+    return ["copy running-config startup-config", ""]
+
+
+def check_saved_routers(want):
+    """want: {name: (hostname, [(port, ip), ...])}. One call reads every router. PASS when the
+    hostname and addresses match, the last copy printed [OK] and no "% " error line appeared."""
+    js = r"""
+var W = __WANT__, R = {};
+for (var n in W) {
+  var d = ipc.network().getDevice(n), o = String(d.getCommandLine().getOutput());
+  var c = o.lastIndexOf("copy running-config startup-config");
+  R[n] = {host: String(d.getHostName()),
+          ips: W[n].map(function (p) { return String(d.getPort(p).getIpAddress()); }),
+          saved: c >= 0 && o.indexOf("[OK]", c) >= 0,
+          errors: o.split("\n").filter(function (l) { return /^\s*% /.test(l); })};
+}
+JSON.stringify(R);
+"""
+    got = {}
+    for _ in range(25):
+        status, body = run(js.replace("__WANT__", json.dumps({n: [p for p, _ip in v[1]] for n, v in want.items()})),
+                           timeout=60)
+        got = json.loads(body) if status == "OK" else {}
+        if got and all(g["saved"] for g in got.values()):
             break
-        time.sleep(1)
-    if not pt_gui.ready_privileged(name):
-        log(f"{name}: could not reach the # prompt")
-        return False
-    for cmd in router_commands(r, rip_v2):
-        pt_gui.send(name, cmd)
-        time.sleep(1.0)
-    pt_gui.send(name, "copy running-config startup-config")
-    time.sleep(3)
-    if "Destination filename" in pt_gui.output(name)[-200:]:
-        pt_gui.send(name, "")
-        time.sleep(4)
-    out = pt_gui.output(name)
-    _, host = run(f"ipc.network().getDevice({json.dumps(name)}).getHostName()")
-    _, ips = run("var d = ipc.network().getDevice(%s); d.getPort(%s).getIpAddress() + ',' + "
-                 "d.getPort(%s).getIpAddress()" % (json.dumps(name), json.dumps(r["lan"][0]),
-                                                   json.dumps(r["wan"][0])))
-    saved = "[OK]" in out[-300:]
-    invalid = [line for line in out.splitlines() if line.lstrip().startswith("% ")]
-    log(f"{name}: hostname={host.strip()} ips={ips.strip()} saved={saved} error_lines={invalid}")
-    return (host.strip() == name and ips.strip() == f"{r['lan'][1]},{r['wan'][1]}"
-            and saved and not invalid)
+        time.sleep(0.2)
+    results = {}
+    for n, (host, ports) in want.items():
+        g = got.get(n, {"host": "", "ips": [], "saved": False, "errors": ["no answer"]})
+        log(f"{n}: hostname={g['host']} ips={','.join(g['ips'])} saved={g['saved']} error_lines={g['errors']}")
+        results[n] = (g["host"] == host and g["ips"] == [ip for _p, ip in ports]
+                      and g["saved"] and not g["errors"])
+    return results
+
+
+def configure_routers_4_1(routers, rip_v2=True):
+    """Every router at once (2026-11-25, as build_spec.configure_routers): fast forward through
+    the boot, all routers to "#" together, each router's whole list (+ save) in one call, one
+    call to check. Was one router after another, one command a second (removed 2026-12-03)."""
+    from build_spec import cli_send, cli_state, ready_all
+
+    names = [r["name"] for r in routers]
+    t = time.time()
+    for _ in range(20):
+        state = cli_state(names)
+        if len(state) == len(names) and all("[yes/no]:" in out or p.strip().endswith((">", "#"))
+                                             for p, out in state.values()):
+            break
+        fast_forward()
+    ready = ready_all(names)
+    results = {n: False for n in names if n not in ready}
+    for n in results:
+        log(f"{n}: could not reach the # prompt")
+    cli_send({r["name"]: router_commands(r, rip_v2) + save_cmds() for r in routers if r["name"] in ready})
+    want = {r["name"]: (r["name"], [(p[0], p[1]) for p in [r["lan"], r["wan"]] + r.get("more", [])])
+            for r in routers if r["name"] in ready}
+    results.update(check_saved_routers(want))
+    log(f"routers configured in {time.time() - t:.1f} s")
+    return results
 
 
 def step_ping_4_1(sid, cfg, tries=8, interval=15):
@@ -612,12 +686,13 @@ def step_ping_4_1(sid, cfg, tries=8, interval=15):
         # screenshots (grading 2026-11-17: no unrelated output, no errors in a shot). A check
         # from pc_01 left "Request timed out" in ex_5-1 ⑮; a check from the router's console
         # left its pings in ②. shoot_all.py checks the RIP route (④⑩) and the pings (⑭..⑯).
-        log("ping check skipped (kept out of the console history); waiting 60 s more for RIP")
-        time.sleep(60)
+        log("ping check skipped (kept out of the console history); fast forward for RIP (was 60 s)")
+        fast_forward(2)
         return True
     for i in range(1, tries + 1):
         run(JS_PING.replace("__SRC__", json.dumps(src)).replace("__DST__", dst))
-        time.sleep(interval)
+        fast_forward()  # was a real wait of `interval` s
+        time.sleep(0.3)
         status, body = run(JS_OUTPUT.replace("__SRC__", json.dumps(src)))
         block = body[body.rfind("ping " + dst):] if status == "OK" else ""
         replies = block.count("Reply from " + dst)
@@ -639,14 +714,25 @@ def add_sfp(name, model):
         log(f"{name}: SFP slot already has a module")
         return True
     run(f"{d}.setPower(false); 'off'")
-    time.sleep(2)
+    time.sleep(0.3)  # was 2 / 1 / 3 s; the boot after power on is fast forwarded with the routers
     _, added = run(f"'' + {cage}.addModuleAt({json.dumps(model)}, 1)")
-    time.sleep(1)
     run(f"{d}.setPower(true); 'on'")
-    time.sleep(3)
+    time.sleep(0.3)
     _, has = run(f"'' + ({cage}.getModuleAt(1) ? 'yes' : 'no')")
     log(f"{name}: {model} added={added.strip()} present={has.strip()}")
     return has.strip() == "yes"
+
+
+def make_link(a, pa, b, pb, cable=8101):
+    """A crossover link a:pa - b:pb (skipped when pa already has one)."""
+    status, body = run(
+        "var lw = ipc.appWindow().getActiveWorkspace().getLogicalWorkspace();"
+        "var d = ipc.network().getDevice(%s); var p = d.getPort(%s);"
+        "(p.getLink() ? 'linked already' : 'link=' + lw.createLink(%s, %s, %s, %s, %d))"
+        % (json.dumps(a), json.dumps(pa), json.dumps(a), json.dumps(pa),
+           json.dumps(b), json.dumps(pb), cable))
+    log(f"link {a} {pa} - {b} {pb}: {status} {body}")
+    return status == "OK" and body.strip() in ("link=true", "linked already")
 
 
 def console_config(name, cmds):
@@ -654,22 +740,24 @@ def console_config(name, cmds):
     error line appeared and the save printed [OK]."""
     import pt_gui
 
+    from build_spec import cli_send
+
     if not pt_gui.ready_privileged(name):
         log(f"{name}: could not reach the # prompt")
         return False
-    before = len(pt_gui.output(name))
-    for cmd in cmds:
-        pt_gui.send(name, cmd)
-        time.sleep(1.0)
-    pt_gui.send(name, "copy running-config startup-config")
-    time.sleep(3)
-    if "Destination filename" in pt_gui.output(name)[-200:]:
-        pt_gui.send(name, "")
-        time.sleep(4)
-    out = pt_gui.output(name)
-    new = out[before:] if len(out) >= before else out
+    before = pt_gui.output(name)
+    cli_send({name: cmds + save_cmds()})  # one call (was one command a second, 2026-11-25)
+    out = ""
+    for _ in range(25):
+        out = pt_gui.output(name)
+        c = out.rfind("copy running-config startup-config")
+        if c >= 0 and "[OK]" in out[c:]:
+            break
+        time.sleep(0.2)
+    new = out[len(before):] if out.startswith(before) else out[out.find(cmds[0], max(0, len(out) - 3000)):]
     invalid = [line for line in new.splitlines() if line.lstrip().startswith("% ")]
-    saved = "[OK]" in out[-300:]
+    c = out.rfind("copy running-config startup-config")
+    saved = c >= 0 and "[OK]" in out[c:]
     log(f"{name}: extra config saved={saved} error_lines={invalid}")
     return saved and not invalid
 
@@ -696,24 +784,16 @@ def main_5_2(args):
     sfp = cfg["sfp"]
     for name in sfp["routers"]:
         results["sfp " + name] = add_sfp(name, sfp["model"])
-    a, pa, b, pb = cfg["sfp_link"]
-    status, body = run(
-        "var lw = ipc.appWindow().getActiveWorkspace().getLogicalWorkspace();"
-        "var d = ipc.network().getDevice(%s); var p = d.getPort(%s);"
-        "(p.getLink() ? 'linked already' : 'link=' + lw.createLink(%s, %s, %s, %s, 8101))"
-        % (json.dumps(a), json.dumps(pa), json.dumps(a), json.dumps(pa),
-           json.dumps(b), json.dumps(pb)))
-    log(f"sfp link {a} {pa} - {b} {pb}: {status} {body}")
-    results["sfp link"] = status == "OK" and body.strip() in ("link=true", "linked already")
-    for r in cfg["routers"]:
-        results["router " + r["name"]] = configure_router_4_1(r, cfg["rip_v2"])
+    results["sfp link"] = make_link(*cfg["sfp_link"])
+    for n, ok in configure_routers_4_1(cfg["routers"], cfg["rip_v2"]).items():
+        results["router " + n] = ok
     name, ip, cidr = cfg["join"]
     mask = str(ipaddress.ip_network(cidr).netmask)
     results["router " + name] = console_config(name, [
         "configure terminal", f"interface {sfp['port']}", f"ip address {ip} {mask}", "no shutdown",
         "exit", "router rip", f"network {ipaddress.ip_network(cidr).network_address}", "end"])
-    log("waiting 90 s for the links and RIP")
-    time.sleep(90)
+    log("links and RIP: fast forward (was a real 90 s wait)")
+    fast_forward(4)
     results["image"] = step_image()
     return results
 
@@ -735,10 +815,15 @@ def main_4_1(args):
                             and "link failed" not in body)
         if not results["build"]:
             return results
-        for r in cfg["routers"]:
-            results["router " + r["name"]] = configure_router_4_1(r, cfg["rip_v2"])
-        log("waiting 40 s for the links and RIP")
-        time.sleep(40)
+        if cfg.get("links"):  # ex_6-1: SFP modules first, then the router-to-router links
+            for name in cfg["sfp"]["routers"]:
+                results["sfp " + name] = add_sfp(name, cfg["sfp"]["model"])
+            for a, pa, b, pb in cfg["links"]:
+                results[f"link {a}-{b}"] = make_link(a, pa, b, pb)
+        for n, ok in configure_routers_4_1(cfg["routers"], cfg["rip_v2"]).items():
+            results["router " + n] = ok
+        log("links and RIP: fast forward (was a real 40 s wait)")
+        fast_forward(2)
     results["ping"] = step_ping_4_1(args.sid, cfg)
     results["image"] = step_image()
     return results
@@ -755,6 +840,20 @@ def main():
                     help="assignment profile (5-2 / p5-2: without --reset they add to the 5-1 / "
                          "p5-1 network that is already in the window)")
     args = ap.parse_args()
+    from screen import check_sid
+    if check_sid(args.sid):
+        log("stop: " + check_sid(args.sid))
+        return 1
+    from send_cmd import speed_up_loader
+    speed_up_loader()  # loader round trips ~1 s -> ~0.05 s (2026-11-25)
+    t_start = time.time()
+    try:
+        return _main(args)
+    finally:
+        log(f"---- time: {time.time() - t_start:.1f} s")
+
+
+def _main(args):
 
     if args.ex in CONFIGS_4_1 or args.ex in ADD_ONS:
         if not re.fullmatch(r"[A-Za-z0-9]+", args.sid):

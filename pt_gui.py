@@ -64,26 +64,44 @@ def send(dev, cmd):
     return run(f"ipc.network().getDevice({q(dev)}).getCommandLine().enterCommand({q(cmd)}); 'sent';")
 
 
-def run_command(dev, cmd, timeout=60):
+def run_command(dev, cmd, timeout=60, ff=False):
     """Type a command, turn --More-- pages, and wait until the prompt comes back.
 
+    ff=True fast forwards the simulation clock right after the command: a ping then ends in
+    about 0.4 s instead of ~10 s, with the same output (checked 2026-11-25).
     Returns the text that the command added to the console (may be partial on timeout).
     """
     before = output(dev)
     first = prompt(dev).strip()  # read before sending: right after, it can be a --More-- state
     send(dev, cmd)
+    if ff:
+        run("ipc.appWindow().getRealtimeToolbar().fastForwardTime(); 'ff'")
+    def added_text(now):
+        # The console keeps only ~4700 characters: once full, the text does not grow and
+        # now[len(before):] stayed empty, so every command waited the whole 60 s timeout
+        # (2026-11-25, ex_6-3: 68 s per router batch). Take the text from the command's own
+        # line instead when the old text is no longer the start of the new one.
+        if now.startswith(before):
+            return now[len(before):]
+        i = now.rfind(cmd) if cmd.strip() else -1
+        if i < 0 or now == before:
+            return ""
+        return now[now.rfind("\n", 0, i) + 1:]
+
     start = time.time()
+    wait = 0.03  # was 1.0 s; IOS answers within the enterCommand call (2026-11-25)
     while time.time() - start < timeout:
-        time.sleep(1.0)
+        time.sleep(wait)
+        wait = 0.15  # a PC ping / renew takes simulated time
         now = output(dev)
         if now.rstrip().endswith("--More--"):  # only a pending page; an old one is still in the text
             send(dev, " ")
             continue
-        added = now[len(before):]
+        added = added_text(now)
         wants = {first, prompt(dev).strip()} - {""}  # the prompt may change (hostname, enable)
         if len(added) > len(cmd) + 2 and any(now.rstrip().endswith(w) for w in wants):
             return added
-    return output(dev)[len(before):]
+    return added_text(output(dev))
 
 
 def dialog_pending(text):
@@ -115,13 +133,13 @@ def ready_privileged(dev, timeout=60):
             return p
         if dialog_pending(output(dev)):
             send(dev, "no")
-            time.sleep(5)  # it prints a few lines, then "Press RETURN to get started!"
+            time.sleep(1.0)  # was 5 / 1.5 / 3 s; 1 / 0.3 / 0.5 s worked for 5 routers (2026-11-25)
         elif p.endswith(">"):
             send(dev, "enable")
-            time.sleep(1.5)
+            time.sleep(0.3)
         else:  # idle lock or an empty prompt: press Enter
             send(dev, "")
-            time.sleep(3)
+            time.sleep(0.5)
     return ""
 
 
@@ -132,12 +150,18 @@ def pt_window():
     # start_pt.py opened the .pkt); device windows have other titles.
     wins = [w for w in find_windows("Cisco Packet Tracer")
             if w.title == "Cisco Packet Tracer" or w.title.startswith("Cisco Packet Tracer - ")]
-    return wins[0] if wins else None
+    # the largest: a note being edited is a 150x25 window titled "Cisco Packet Tracer" (2026-11-25)
+    return max(wins, key=lambda w: w.width * w.height) if wins else None
 
 
 def activate(w):
-    if not bring_to_front(w):
-        raise RuntimeError(f"could not bring '{w.title}' to the front")
+    # Retry: twice on 2026-11-24 (ex_6-1, ex_6-2) a window with an empty title could not be
+    # brought to the front once and the whole run stopped; the next run went through.
+    for _ in range(3):
+        if bring_to_front(w):
+            return
+        time.sleep(1.5)
+    raise RuntimeError(f"could not bring '{w.title}' to the front")
 
 
 def mouse_click(x, y):
@@ -146,15 +170,16 @@ def mouse_click(x, y):
     # Release first, before moving: on 2026-10-25 a button-up was lost, Packet Tracer still
     # saw the button held, and the next cursor move dragged pc_02 onto pc_03.
     user32 = ctypes.windll.user32
+    # Waits halved on 2026-11-25 (0.66 s -> 0.33 s a click); the order of the steps is kept.
     user32.mouse_event(0x0004, 0, 0, 0, 0)  # left up
-    time.sleep(0.1)
+    time.sleep(0.05)
     user32.SetCursorPos(int(x) - 3, int(y) - 3)
     for _ in range(3):
-        time.sleep(0.05)
+        time.sleep(0.03)
         user32.mouse_event(0x0001, 1, 1, 0, 0)  # MOUSEEVENTF_MOVE (relative)
-    time.sleep(0.3)
+    time.sleep(0.15)
     user32.mouse_event(0x0002, 0, 0, 0, 0)  # left down
-    time.sleep(0.1)
+    time.sleep(0.05)
     user32.mouse_event(0x0004, 0, 0, 0, 0)  # left up
 
 
@@ -175,6 +200,9 @@ def restore_position(name, info):
     return True
 
 
+_VIEW_CACHE = {}
+
+
 def device_point(name, pt, info=None):
     info = info or device_info(name)
     view_w, view_h = float(info["viewW"]), float(info["viewH"])
@@ -183,17 +211,91 @@ def device_point(name, pt, info=None):
         zoom /= 100.0
     elif zoom <= 0:
         zoom = 1.0
-    rect, _err, _ = find_view_rect(pt, view_w, view_h)
+    # find_view_rect walks the UIA tree (0.4-0.8 s); the workspace shot asked it 30 times for
+    # ex_6-3 (2026-11-25). Same window place and view size within a minute -> same rectangle.
+    key = (pt._hWnd, pt.left, pt.top, pt.width, pt.height, view_w, view_h)
+    hit = _VIEW_CACHE.get(key)
+    if hit and time.time() - hit[1] < 60:
+        rect = hit[0]
+    else:
+        rect = None
+        for attempt in range(3):  # once "not found" stopped a run (2026-11-25); the next try worked
+            rect, _err, _ = find_view_rect(pt, view_w, view_h)
+            if rect is not None:
+                break
+            ctypes.windll.user32.SetCursorPos(pt.left + pt.width // 2, pt.top + 12)  # no tooltip
+            time.sleep(0.5)
+        if rect is not None:
+            _VIEW_CACHE.clear()
+            _VIEW_CACHE[key] = (rect, time.time())
     if rect is None:
         raise RuntimeError("workspace view area not found")
     k = rect.width() / view_w
     return rect.left + float(info["cx"]) * zoom * k, rect.top + float(info["cy"]) * zoom * k
 
 
+LW = "ipc.appWindow().getActiveWorkspace().getLogicalWorkspace()"
+
+
+def tool_state():
+    """LogicalWorkspace.getState(): 0 with the Select tool (2 seen with Place Note)."""
+    status, body = run(LW + ".getState()")
+    return body.strip() if status == "OK" else ""
+
+
+def ensure_select_tool():
+    """Make the workspace tool "Select (Esc)". With "Place Note (N)" active (a stray N key,
+    2026-11-25) a click to open a device started a note instead (its editor, a small window
+    titled "Cisco Packet Tracer" too, was taken for the main window). Clicks the toolbar's
+    Select box (UIA CheckBox). Returns True when the tool is Select afterwards.
+    (getCanvasNoteIds() is NOT a count of user notes: it gave 68 with the ex_6-3 network and 0
+    on an empty workspace, so nothing here deletes "notes" — that could remove labels.)"""
+    if tool_state() == "0":
+        return True
+    from pywinauto import Desktop
+
+    pt = pt_window()
+    activate(pt)
+    win = Desktop(backend="uia").window(handle=pt._hWnd)
+    for el in win.descendants(control_type="CheckBox"):
+        if el.element_info.name == "Select (Esc)":
+            el.click_input()
+            time.sleep(0.3)
+            break
+    state = tool_state()
+    print(f"select tool: state {state}")
+    return state == "0"
+
+
+def clear_selection(pt):
+    """Click an empty corner of the workspace (bottom left of the view) with the Select tool:
+    the last clicked device stayed selected and showed pale in the workspace shot (SV2,
+    2026-11-25)."""
+    if not ensure_select_tool():
+        return False
+    status, body = run("ipc.appWindow().getMainViewAreaWidth() + ',' + ipc.appWindow().getMainViewAreaHeight()")
+    view_w, view_h = (float(v) for v in body.split(","))
+    rect, _err, _ = find_view_rect(pt, view_w, view_h)
+    if rect is None:
+        return False
+    # (left + 15, bottom - 15) was not on the Packet Tracer window (2026-11-25: root_window_at
+    # said no, nothing was clicked, and SV6 stayed pale in ①); try points further in
+    for dx, dy in ((60, 60), (120, 100), (200, 140)):
+        x, y = rect.left + dx, rect.bottom - dy
+        if root_window_at(x, y) == pt._hWnd:
+            mouse_click(x, y)
+            time.sleep(0.2)
+            return True
+    print("clear_selection: no empty point of the workspace was on the Packet Tracer window")
+    return False
+
+
 def open_device(name, timeout=6.0):
     """Open the device window by clicking its icon (no-op if it is already open)."""
     if find_windows(name):
         return True
+    if tool_state() not in ("0", ""):
+        ensure_select_tool()
     pt = pt_window()
     if pt is None:
         raise RuntimeError("Packet Tracer window not found")
@@ -209,10 +311,10 @@ def open_device(name, timeout=6.0):
         mouse_click(x, y + dy)
         start = time.time()
         while time.time() - start < timeout:
-            time.sleep(0.5)
+            time.sleep(0.1)  # was 0.5 s, then 1.0 s (2026-11-25: waits were 72-87 % of a shot)
             if find_windows(name):
                 print(f"window opened with dy={dy}")
-                time.sleep(1.0)
+                time.sleep(0.2)
                 restore_position(name, info)
                 return True
         restore_position(name, info)
@@ -238,11 +340,11 @@ def click_control(name, title, control_type, timeout=3.0):
         for el in win.descendants(control_type=control_type):
             if " ".join(el.element_info.name.split()) == title:
                 el.click_input()
-                time.sleep(1.2)
+                time.sleep(0.2)  # was 1.2 s, then 0.35; what comes next looks for its control again
                 return True
         if time.time() - start >= timeout:
             return False
-        time.sleep(0.5)
+        time.sleep(0.2)
 
 
 def scroll_to_bottom(name, notches=60):
@@ -335,20 +437,36 @@ def scroll_command_to_top(name, ending, prompt):
     rv = bar.iface_range_value
     total = rv.CurrentMaximum + bar.rectangle().height()
     line_h = int(total // len(lines))
+    # Long lines wrap on screen (ex_6-1, 2026-11-24: the 122-char IOS boot banner line was still
+    # in the Terminal and every shot came out one row too high). The document then has more rows
+    # than the text has lines: find the column count that explains the extra rows and count the
+    # wrapped rows before the command.
+    rows = [1] * len(lines)
+    extra = int(round((total - 8) / line_h)) - len(lines)
+    if extra > 0:
+        est = int((er.width() - bar.rectangle().width()) / 10.2)
+        # only near the estimate: the text/document mismatch below must not pass for a wrap
+        fits = [c for c in range(est - 15, est + 16)
+                if sum(max(1, -(-len(l.rstrip("\r")) // c)) - 1 for l in lines) == extra]
+        if fits:
+            cols = min(fits, key=lambda c: abs(c - est))
+            rows = [max(1, -(-len(l.rstrip("\r")) // cols)) for l in lines]
+            print(f"scroll_command_to_top: {extra} wrapped row(s), {cols} columns")
+    vhit = sum(rows[:hit])
     # % line_h: the text sometimes has one line more or less than the document (2026-11-17,
     # ex_5-2 ③⑤⑥⑦), which moved the margin by half a line and cut the shots mid-line.
-    margin = ((total - line_h * len(lines)) % line_h) / 2
+    margin = ((total - line_h * sum(rows)) % line_h) / 2
     lead = 3  # px kept above the command line
-    value = margin + hit * line_h - lead
+    value = margin + vhit * line_h - lead
     if value > rv.CurrentMaximum + 0.5:
         print(f"scroll_command_to_top: only {len(lines) - hit} lines from the command; cannot reach the top")
         return None
     rv.SetValue(max(0.0, value))
-    time.sleep(0.8)
+    time.sleep(0.15)
     end = next((j for j in range(hit + 1, len(lines)) if lines[j].startswith(prompt)), None)
     if end is None:
         return None
-    n = end - hit + (1 if lines[end].strip() == prompt else 0)
+    n = sum(rows[hit:end]) + (1 if lines[end].strip() == prompt else 0)
     return int(bar.rectangle().top + lead + n * line_h + 1)  # +5 showed the top of the next line
 
 
@@ -376,7 +494,7 @@ def capture_cropped(name, filename, ending, prompt):
     # Park the cursor on the middle of the title bar: at width - 200 it sat on the minimize
     # button and its tooltip ("最小化") showed in the shots (2026-11-17).
     ctypes.windll.user32.SetCursorPos(w.left + w.width // 2, w.top + 12)
-    time.sleep(0.6)
+    time.sleep(0.15)
     if bottom is None or not (w.top + 150 < bottom <= w.top + w.height):
         return capture_window(name, filename), False
     # The window rectangle includes the invisible resize border (about 12 px left and right at
@@ -399,7 +517,10 @@ def ensure_size(name, width=1072, height=953):
 def close_device(name):
     for w in find_windows(name):
         ctypes.windll.user32.PostMessageW(w._hWnd, 0x0010, 0, 0)  # WM_CLOSE
-    time.sleep(1.0)
+    end = time.time() + 2.0  # was a fixed 1.0 s
+    while find_windows(name) and time.time() < end:
+        time.sleep(0.05)
+    time.sleep(0.15)  # the workspace repaints where the window was
     return not find_windows(name)
 
 
@@ -413,7 +534,7 @@ def close_applet(name):
     for el in win.descendants(control_type="Button"):
         if el.element_info.name == "close":
             el.click_input()
-            time.sleep(1.0)
+            time.sleep(0.3)
             return True
     return False
 
@@ -436,7 +557,7 @@ def capture_terminal(pc, filename, top_line=None):
     print("an open app closed first:", close_applet(pc))  # e.g. a Command Prompt left open
     print("Terminal button:", click_control(pc, "Terminal", "Button"))
     print("Terminal Configuration OK:", click_control(pc, "OK", "Button"))
-    time.sleep(1.5)
+    time.sleep(0.6)
     print("scrolled to bottom:", scroll_to_bottom(pc))
     if top_line:
         print("scrolled to the command line:", scroll_to_line(pc, top_line))
@@ -463,7 +584,7 @@ def capture_device(name, filename, keep=False, top_line=None):
         print("Command Prompt button:", pressed, "(False is fine if the prompt was already open)")
     else:
         print("CLI tab:", click_control(name, "CLI", "TabItem"))
-    time.sleep(1.5)
+    time.sleep(0.6)
     print("scrolled to bottom:", scroll_to_bottom(name))
     if top_line:
         print("scrolled to the command line:", scroll_to_line(name, top_line))
@@ -474,7 +595,44 @@ def capture_device(name, filename, keep=False, top_line=None):
     return path
 
 
-def capture_web(pc, url, filename):
+def capture_dhcp(server, filename, close=True):
+    """ex_6-3 ②: the server's Services tab -> DHCP page (the serverPool settings), whole window.
+    Returns (path, text the page shows through UIA) or (None, ""). close=False leaves the
+    window to the caller (pt_control.PT hides it instead, 2026-11-25)."""
+    if not open_device(server):
+        print("could not open the window of", server)
+        return None, ""
+    ensure_size(server)
+    print("Services tab:", click_control(server, "Services", "TabItem"))
+    hit = False
+    # the left list of the Services tab is QToolButtons that UIA shows as CheckBox (2026-11-25)
+    for kind in ("CheckBox", "ListItem", "Button"):
+        if click_control(server, "DHCP", kind, timeout=1.0):
+            print("DHCP item:", kind)
+            hit = True
+            break
+    if not hit:
+        print("DHCP item not found")
+    time.sleep(0.3)
+    texts = []
+    for el in uia_window(server).descendants():
+        try:
+            t = el.window_text()
+        except Exception:
+            continue
+        if t and len(t) < 200:
+            texts.append(t)
+    w = find_windows(server)[0]
+    activate(w)
+    ctypes.windll.user32.SetCursorPos(w.left + w.width // 2, w.top + 12)
+    time.sleep(0.3)
+    path = capture_window(server, filename)
+    if close:
+        print("closed:", close_device(server))
+    return path, "\n".join(texts)
+
+
+def capture_web(pc, url, filename, close=True, expect=None):
     """ex_2-3 item 7: Desktop -> Web Browser, open `url`, shoot the window.
 
     Returns (path, text of the page as UIA shows it) so the caller can check the content.
@@ -485,9 +643,16 @@ def capture_web(pc, url, filename):
     print("Desktop tab:", click_control(pc, "Desktop", "TabItem"))
     print("an open app closed first:", close_applet(pc))
     print("Web Browser button:", click_control(pc, "Web Browser", "Button"))
-    time.sleep(1.0)
+    # A new browser freezes all of Packet Tracer for about 7 s (2026-11-25: the first UIA query
+    # took 7-8 s, and a fast forward sent meanwhile also waited 7 s), every time it opens.
+    # Nothing found to avoid it; the loop below just waits for the URL box.
     win = uia_window(pc)
-    edits = [e for e in win.descendants(control_type="Edit") if e.is_visible()]
+    edits = []
+    end = time.time() + 4.0  # was a fixed 1.0 s
+    while not edits and time.time() < end:
+        edits = [e for e in win.descendants(control_type="Edit") if e.is_visible()]
+        if not edits:
+            time.sleep(0.2)
     print("edits:", [(e.element_info.class_name, e.window_text()[:40]) for e in edits])
     if not edits:
         return None, ""
@@ -495,23 +660,34 @@ def capture_web(pc, url, filename):
     url_box.set_edit_text(url)
     go = click_control(pc, "Go", "Button")
     print("Go:", go)
-    time.sleep(4)
-    texts = []
-    for el in win.descendants():
-        try:
-            t = el.window_text()
-        except Exception:
-            continue
-        if t and len(t) < 400:
-            texts.append(t)
-    try:
-        for d in win.descendants(control_type="Document"):
-            texts.append(d.iface_text.DocumentRange.GetText(-1))
-    except Exception as e:
-        print("(document text not read:", type(e).__name__, ")")
-    page = "\n".join(texts)
+    # was a fixed 4 s: fast forward the clock (the page comes in simulated time), then read the
+    # page text until it stops changing
+    run("ipc.appWindow().getRealtimeToolbar().fastForwardTime(); 'ff'")
+
+    def page_text():
+        texts = []
+        for el in win.descendants():
+            try:
+                t = el.window_text()
+            except Exception:
+                continue
+            if t and len(t) < 400:
+                texts.append(t)
+        return "\n".join(texts)
+
+    page, last = "", None
+    end = time.time() + 8.0
+    while time.time() < end:
+        page = page_text()
+        if expect and expect in page:  # the text the caller checks for: no second read needed
+            break
+        if page == last and "Packet Tracer" in page:
+            break
+        last = page
+        time.sleep(0.3)
     path = capture_window(pc, filename)
     print("captured:", path)
     print("browser closed:", close_applet(pc))
-    print("closed:", close_device(pc))
+    if close:
+        print("closed:", close_device(pc))
     return path, page

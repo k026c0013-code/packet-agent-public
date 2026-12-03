@@ -13,6 +13,12 @@ Cisco Packet Tracer の演習課題を自動化するツールです（Windows �
 
 `run_assignment.py` を使うと、0〜4 をまとめて実行できます。
 
+新しい演習課題は `exercises.py` の `EX` に1項目足します（ネットワーク・撮影項目・題を1つの表で書く。書き方はファイルの先頭）。`run_assignment.py` がそこから構築方法を選びます。
+
+実習課題の `.pkt` は `save_pkt.py out\pt_X-Y_<学籍番号>.pkt` → `pt_session.py close` → `pt_session.py check out\pt_X-Y_<学籍番号>.pkt`（開き直して、スクリプト許可の質問が出ないことを確かめる）。
+
+機器名に4桁の番号だけを入れる課題では、実行前に環境変数 `PA_NAME_ID`（例 `0000`）を設定します（ファイル名は学籍番号のまま）。
+
 ```
 python run_assignment.py <学籍番号> --ex 3-4
 ```

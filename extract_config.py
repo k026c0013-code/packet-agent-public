@@ -2,7 +2,7 @@
 
 Usage (Ollama running with qwen2.5:3b):
     python extract_config.py assignments/ex_3-4.txt
-    python build_network.py s1234567 --reset --config out/config_ex_3-4.json
+    python build_network.py S1234567 --reset --config out/config_ex_3-4.json
 
 Roles (HANDOFF section 9): the LLM only extracts data into a JSON schema. Python checks it:
 Pydantic for types and shape, then rules that do not trust the model:

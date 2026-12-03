@@ -3,7 +3,8 @@
 Usage (Packet Tracer open with loader.js answering, network already built):
     python save_pkt.py out/pt_4-1_s1234567.pkt
     python save_pkt.py out/pt_4-1_s1234567.pkt --force    # overwrite an existing file
-    python save_pkt.py out/pt_4-1_s1234567.pkt --verify   # then close PT and reopen the file
+Then check it with: python pt_session.py close; python pt_session.py check <file>
+(--verify was removed 2026-12-03: it hung on closing Packet Tracer, HANDOFF 32/55).
 
 Steps (each verified by hand on 2026-11-10, HANDOFF sections 28-29):
  1. through the loader, remove loader.js from the file (setTimeout, so the answer is written
@@ -14,14 +15,13 @@ Steps (each verified by hand on 2026-11-10, HANDOFF sections 28-29):
 The open file becomes the new .pkt; packet_agent_ouhuku.pkt itself is never saved. Without
 loader.js in memory after a restart, run start_pt.py again before the next build.
 """
-import subprocess
 import sys
 import time
 from pathlib import Path
 
 from screen import dpi_aware, is_locked
 from send_cmd import run
-from start_pt import loader_alive, main_windows, message_boxes, pt_running
+from start_pt import loader_alive, main_windows
 
 HERE = Path(__file__).resolve().parent
 PERMS = ["Application", "Activity", "File Operations", "Change User Interface", "Multiuser", "IPC",
@@ -126,32 +126,6 @@ def save_as(win, target):
     return True
 
 
-def verify(target, timeout=120):
-    """Close Packet Tracer, reopen the file, and check that no question comes up."""
-    win = main_windows()[0]
-    try:
-        win.close()
-    except Exception as e:  # COMError seen on 2026-11-10, but the close still went ahead
-        print(f"(close raised {type(e).__name__}; waiting anyway)", flush=True)
-    if wait_for(lambda: not pt_running(), timeout=60, step=2) is None:
-        print("stop: Packet Tracer did not exit (a question may be open). Look at the window.")
-        return False
-    subprocess.Popen(["explorer.exe", str(target)])
-    loaded = wait_for(lambda: next((w for w in main_windows()
-                                    if w.window_text().endswith(target.name)), None),
-                      timeout=timeout, step=2)
-    if loaded is None:
-        print("stop: the file did not open")
-        return False
-    time.sleep(10)  # the script-access question comes a little after the title changes
-    boxes = [text for text, _ in message_boxes(loaded)]
-    if boxes:
-        print(f"FAIL: a question came up on opening: {[b[:200] for b in boxes]}")
-        return False
-    print("reopened: no question. Check the network in the window yourself.", flush=True)
-    return True
-
-
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     if len(args) != 1:
@@ -183,8 +157,6 @@ def main():
         print("stop: loader.js is still in the file")
         return 2
     if not clear_permissions(wins[0]) or not save_as(main_windows()[0], target):
-        return 2
-    if "--verify" in sys.argv and not verify(target):
         return 2
     return 0
 

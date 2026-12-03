@@ -1,10 +1,11 @@
-"""One command for the whole assignment: config -> build -> 20 screenshots -> Word/PDF.
+"""One command for the whole assignment: config -> build -> screenshots -> Word/PDF.
 
 Usage (nobody touching the PC while it runs):
-    python run_assignment.py s1234567
-    python run_assignment.py s1234567 --assignment assignments/ex_3-4.txt   # config by the LLM
-    python run_assignment.py s1234567 --keep-network                       # skip the rebuild
-    python run_assignment.py s1234567 --no-start   # Packet Tracer already set up by hand
+    python run_assignment.py S1234567 --ex 6-3   # any exercise; the builder comes from exercises.py
+    python run_assignment.py S1234567
+    python run_assignment.py S1234567 --assignment assignments/ex_3-4.txt   # config by the LLM
+    python run_assignment.py S1234567 --keep-network                       # skip the rebuild
+    python run_assignment.py S1234567 --no-start   # Packet Tracer already set up by hand
 
 Steps (each one stops the run when it fails; nothing is reported as done unless it passed):
  0. start_pt.py: start Packet Tracer with packet_agent_ouhuku.pkt, answer Yes to its
@@ -49,6 +50,10 @@ def main():
         print(__doc__)
         return 1
     sid = sys.argv[1]
+    from screen import check_sid
+    if check_sid(sid):
+        print("stop: " + check_sid(sid))
+        return 1
     if is_locked():
         print("stop: Windows is locked. Unlock the PC first.")
         return 2
@@ -58,7 +63,12 @@ def main():
 
     ex = arg("--ex", "3-4")
     exf = ["--ex", ex]
-    build = ["build_network.py", sid, "--reset", *exf]
+    # which builder: exercises.py says it; older ones: build_spec.SPECS, else build_network
+    import build_spec
+    from exercises import EX
+    builder = EX[ex]["builder"] if ex in EX else ("spec" if ex in build_spec.SPECS else "network")
+    build = (["build_spec.py", sid, *exf] if builder == "spec"
+             else ["build_network.py", sid, "--reset", *exf])
     assignment = arg("--assignment")
     if assignment:
         if not step("extract", ["extract_config.py", assignment]):
@@ -74,7 +84,7 @@ def main():
             return 2
     if not step("report", ["make_report.py", sid, *exf]):
         return 2
-    print(f"\nDone. Check {OUT / f'ex_{ex}_{sid}.pdf'} yourself before submitting.")
+    print(f"\nDone. Check {OUT / f'ex_{ex}_{sid.lower()}.pdf'} yourself before submitting.")
     return 0
 
 

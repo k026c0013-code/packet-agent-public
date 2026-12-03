@@ -65,9 +65,38 @@ def pt_running():
     return "PacketTracer.exe" in out
 
 
+def pt_pids():
+    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq PacketTracer.exe", "/FO", "CSV", "/NH"],
+                         capture_output=True, text=True, errors="replace").stdout
+    return {int(line.split('","')[1]) for line in out.splitlines() if "PacketTracer" in line}
+
+
 def main_windows():
+    """Packet Tracer's main window(s), found with Win32 (EnumWindows) and wrapped for UIA.
+
+    Desktop(backend="uia").windows() walks every window on the desktop and blocked for up to
+    11 s while Packet Tracer was loading (2026-11-25); EnumWindows takes milliseconds.
+    """
     from pywinauto import Desktop
-    return [w for w in Desktop(backend="uia").windows() if w.class_name() == "CAppWindow"]
+    pids = pt_pids()
+    if not pids:
+        return []
+    user32 = ctypes.windll.user32
+    found = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def cb(hwnd, _):
+        pid = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value in pids and user32.IsWindowVisible(hwnd):
+            buf = ctypes.create_unicode_buffer(512)
+            user32.GetWindowTextW(hwnd, buf, 512)
+            if buf.value.startswith("Cisco Packet Tracer"):  # not the "PacketTracer" splash
+                found.append(hwnd)
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return [Desktop(backend="uia").window(handle=h).wrapper_object() for h in found]
 
 
 def message_boxes(win):
@@ -104,13 +133,14 @@ def maximize(win):
 
 def start(pkt, timeout=180):
     dpi_aware()
-    if loader_alive():
+    running = pt_running()
+    if running and loader_alive():
         print("loader already answering: nothing to do", flush=True)
         wins = main_windows()
         if wins:
             maximize(wins[0])
         return 0
-    if pt_running():
+    if running:
         # Maybe the question is still waiting from an earlier start; answer only that one.
         for w in main_windows():
             if pkt.name in w.window_text() or w.window_text() == "Cisco Packet Tracer":
@@ -128,7 +158,7 @@ def start(pkt, timeout=180):
     end = time.time() + timeout
     reported = set()
     while time.time() < end:
-        time.sleep(2)
+        time.sleep(0.25)
         wins = main_windows()
         if not wins:
             continue
@@ -136,8 +166,8 @@ def start(pkt, timeout=180):
             if text not in reported:
                 reported.add(text)
                 print(f"note: another dialog is open (not touched): {text[:300]!r}", flush=True)
-        if loader_alive(timeout=3):
-            maximize(main_windows()[0])
+        if loader_alive(timeout=2):
+            maximize(wins[0])
             print(f"loader answering ({time.time() - end + timeout:.0f}s after start)", flush=True)
             return 0
     print(f"stop: loader.js did not answer within {timeout}s. Look at the Packet Tracer window "

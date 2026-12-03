@@ -5,9 +5,9 @@ nobody touching the mouse or keyboard until it finishes):
     python shoot_all.py 9999                 # all of 1..20
     python shoot_all.py 9999 --only 12,17    # retake some items
     python shoot_all.py 9999 --no-router-setup
-    python shoot_all.py s1234567 --ex 3-2    # ex_3-2: items 1..7 (see plan_3_2)
-    python shoot_all.py s1234567 --ex 4-1    # ex_4-1: items 1..23 (see plan_4_1)
-    python shoot_all.py s1234567 --ex 2-1    # also 2-3, 3-1, 3-3 (networks from build_spec.py)
+    python shoot_all.py S1234567 --ex 3-2    # ex_3-2: items 1..7 (see plan_3_2)
+    python shoot_all.py S1234567 --ex 4-1    # ex_4-1: items 1..23 (see plan_4_1)
+    python shoot_all.py S1234567 --ex 2-1    # also 2-3, 3-1, 3-3 (networks from build_spec.py)
 
  1      workspace + whoami in this PC's own Command Prompt (real desktop screenshot)
  2-7    pc_01..06: ipconfig /renew
@@ -155,7 +155,7 @@ def renew(dev):
     """ipconfig /renew; once more if the address is still 0.0.0.0 (HANDOFF section 5)."""
     out = ""
     for attempt in (1, 2):
-        out = pt_gui.run_command(dev, "ipconfig /renew")
+        out = pt_gui.run_command(dev, "ipconfig /renew", ff=True)
         m = re.search(r"IP Address\.*: (\S+)", out)
         ip = m.group(1) if m else ""
         if ip and ip != "0.0.0.0":
@@ -177,10 +177,10 @@ def ipconfig(dev):
 def ping(dev, target, twice=False):
     """Ping; if the first run has a timeout, ping again and keep the second run (assignment rule).
     twice=True always runs it twice (ex_3-3 item 9: "⑨を2回実行し、2回目")."""
-    out = pt_gui.run_command(dev, "ping " + target)
+    out = pt_gui.run_command(dev, "ping " + target, ff=True)
     attempts = 1
     if twice or "Request timed out" in out:
-        out = pt_gui.run_command(dev, "ping " + target)
+        out = pt_gui.run_command(dev, "ping " + target, ff=True)
         attempts = 2
     m = re.search(r"Sent = (\d+), Received = (\d+), Lost = (\d+)", out)
     if not m:
@@ -214,7 +214,6 @@ def term_show(pc, rt, cmd):
     # A fresh prompt first: a %LINEPROTO message printed after the last prompt left the command
     # line without "Tokyo#" in the shot (2026-11-10)
     pt_gui.send(rt, "")
-    time.sleep(1.0)
     out = pt_gui.run_command(rt, cmd)
     # run_command sometimes returned early with an empty or cut output (2026-11-17, ⑥⑩⑬), and
     # once the command line itself was missing from the console. Read the console again until
@@ -222,8 +221,8 @@ def term_show(pc, rt, cmd):
     # Never type the command again here: a retry tripled the output and pushed the first
     # commands out of the Terminal's 200 lines (2026-11-17). Only read the console again.
     last = None
-    for _ in range(15):
-        time.sleep(1.0)
+    for _ in range(150):
+        time.sleep(0.1)  # was 1.0 s x 15; two equal reads in a row = quiet
         full = pt_gui.output(rt)
         if full and full == last and full.rstrip().endswith(rt + "#"):
             break
@@ -231,20 +230,83 @@ def term_show(pc, rt, cmd):
     i = full.rfind(rt + "#" + cmd)
     if i >= 0:
         out = full[i:]
+    return check_show(rt, cmd, out)
+
+
+def show_block(full, rt, cmd):
+    """The text of the last `rt#cmd` in a console, up to and including the next `rt#` prompt."""
+    i = full.rfind(rt + "#" + cmd)
+    if i < 0:
+        return ""
+    j = full.find("\n" + rt + "#", i + len(rt) + 1 + len(cmd))
+    return full[i:] if j < 0 else full[i:j + 1 + len(rt) + 1]
+
+
+def cli_steps(lists):
+    """Type command k into every console at once, turn every --More-- page, then command k+1.
+    One call per step (+ one per page turn) for all routers together. Packet Tracer's IOS has
+    no `terminal length 0` (2026-11-25: "% Invalid input"), so long output stops at --More--
+    and the next command's first letter would turn the page ("how ip protocols")."""
+    from build_spec import cli_send
+
+    js_more = ("var R = []; __N__.forEach(function (n) { if (/--More--\\s*$/.test(String("
+               "ipc.network().getDevice(n).getCommandLine().getOutput()))) R.push(n); }); JSON.stringify(R)")
+    for k in range(max((len(v) for v in lists.values()), default=0)):
+        cli_send({rt: [cmds[k]] for rt, cmds in lists.items() if k < len(cmds)})
+        for _ in range(30):
+            status, body = pt_gui.run(js_more.replace("__N__", json.dumps(list(lists))))
+            more = json.loads(body) if status == "OK" else []
+            if not more:
+                break
+            cli_send({rt: [" "] for rt in more})
+
+
+def term_show_all(batches):
+    """term_show for many routers at once (2026-11-25): every router to "#" together, the show
+    commands step by step on all routers together (cli_steps), one call reads every console,
+    the same checks as term_show. Was ~2.6 s per router, one call per read/send.
+    batches: {rt: [cmd, ...]}. Returns {rt: {cmd: (out, attempts, ok, note)}}."""
+    from build_spec import ready_all
+
+    ready = set(ready_all(list(batches)))
+    # a bare prompt before every command, as term_show sent it: a %LINEPROTO message after the
+    # last prompt cut "Tokyo#" (2026-11-10), and each shot ends on a bare prompt line (⑦ of
+    # ex_6-3 lost it when only the first command had one, 2026-11-25)
+    cli_steps({rt: [x for c in cmds for x in ("", c)] for rt, cmds in batches.items() if rt in ready})
+    status, body = pt_gui.run("var R = {}; " + json.dumps(list(batches)) + ".forEach(function (n) {"
+                              " R[n] = String(ipc.network().getDevice(n).getCommandLine().getOutput()); });"
+                              " JSON.stringify(R)", timeout=60)
+    full = json.loads(body) if status == "OK" else {}
+    results = {}
+    for rt, cmds in batches.items():
+        results[rt] = {}
+        for cmd in cmds:
+            if rt not in ready:
+                results[rt][cmd] = ("", 1, False, f"{rt}: could not reach the # prompt")
+            else:
+                results[rt][cmd] = check_show(rt, cmd, show_block(full.get(rt, ""), rt, cmd))
+    return results
+
+
+def check_show(rt, cmd, out):
     problems = []
+    if not out:
+        problems.append("command not found in the console")
     if not out.rstrip().endswith(rt + "#"):
         problems.append(f"prompt is not {rt}#")
     if "% Invalid" in out or "% Incomplete" in out or "% Ambiguous" in out:
         problems.append("error in output")
     expect = {
         "section hostname": [f"hostname {rt}"],
-        "section interface": ["interface GigabitEthernet0/0/0", "interface GigabitEthernet0/0/1",
-                              "ip address"],
-        "show ip route": ["R    "],  # a route learned by RIP
+        # "0/" covers both ISR4331 (Gi0/0/0) and 1941 / 2911 (Gi0/0) port names (ex_6-2)
+        # (819HGW of ex_7-1: "GigabitEthernet0", no slash)
+        "section interface": ["interface GigabitEthernet0", "ip address"],
         "brief": ["GigabitEthernet0/0/0", "up"],
         "g0/0/0": ["GigabitEthernet0/0/0 is up, line protocol is up"],
         "g0/0/1": ["GigabitEthernet0/0/1 is up, line protocol is up"],
     }
+    if "show ip route" in cmd and "R    " not in out and "S    " not in out:
+        problems.append("no learned route (R / S)")  # RIP (4-1..6-3) or static (7-1)
     for key, needles in expect.items():
         if key in cmd:
             problems += [f"no '{n.strip()}'" for n in needles if n not in out]
@@ -324,15 +386,22 @@ def plan_5_2(sid, ips):
     return items
 
 
-def shoot_workspace(path, devices=None):
+# 6-1, 6-2, 6-3 (and new exercises): exercises.py (2026-11-25)
+
+
+def shoot_workspace(path, devices=None, ptc=None):
     """The workspace as a screenshot (no whoami window). With `devices`, only the part of the
-    workspace around those devices (the teacher's ex_5-1 example shows just the network)."""
+    workspace around those devices (the teacher's ex_5-1 example shows just the network).
+    With ptc (pt_control.PT) the device windows are hidden instead of closed."""
     for n in device_names():  # no device dialog over the workspace
         if find_windows(n):
-            pt_gui.close_device(n)
+            ptc.hide(n) if ptc else pt_gui.close_device(n)
+    if ptc:
+        ptc._wait_hidden()
     pt = pt_gui.pt_window()
     pt_gui.activate(pt)
-    time.sleep(1.5)
+    print("selection cleared:", pt_gui.clear_selection(pt))
+    time.sleep(0.6)
     sct_class = getattr(mss, "MSS", None) or mss.mss
     with sct_class() as sct:
         region = sct.monitors[1]
@@ -349,6 +418,12 @@ def shoot_workspace(path, devices=None):
     return path
 
 
+def pc_list(sid, spec):
+    if spec.get("pc_names"):
+        return spec["pc_names"](sid)
+    return [f"pc_{sid}_0{i}" for i in range(1, spec["pcs"] + 1)]
+
+
 def run_cropped(sid, ex, spec, folder, only):
     """ex_5-1 style (teacher's example, 2026-11-17): every shot shows the window from its title
     bar down to the end of one command's output, nothing else.
@@ -357,6 +432,7 @@ def run_cropped(sid, ex, spec, folder, only):
     reaches the top only when enough lines follow it. So: run ALL the commands of a console
     first, then scroll back to each command and shoot down to the end of its output.
     """
+    t0 = time.time()
     manifest = {}
     if only and (folder / "manifest.json").exists():  # --only: keep the other items
         manifest = {e["no"]: e for e in json.loads((folder / "manifest.json").read_text(encoding="utf-8"))}
@@ -367,17 +443,19 @@ def run_cropped(sid, ex, spec, folder, only):
         manifest[no] = {"no": no, "title": title, "device": dev, "command": cmd,
                         "file": str(path) if path else None, "attempts": attempts,
                         "ok": ok, "note": note, "output": out}
-        print(f"{no:02d} -> {'PASS' if ok else 'FAIL'} ({note})")
+        print(f"{no:02d} -> {'PASS' if ok else 'FAIL'} ({note}) [{time.time() - t0:.0f} s from start]", flush=True)
+        # saved after every shot: a crash at ⑭ of ex_6-2 (2026-11-24) lost ①..⑬
+        (folder / "manifest.json").write_text(
+            json.dumps([manifest[k] for k in sorted(manifest)], ensure_ascii=False, indent=2), encoding="utf-8")
 
     plan_items = spec["plan"](sid, {})
     by_pc = {}
+    gui_items = []  # workspace / dhcp / web: screen only
     for no, title, kind, dev, extra in plan_items:
         if only and no not in only:
             continue
-        if kind == "workspace":
-            file = folder / f"{no:02d}_workspace.png"
-            path = shoot_workspace(file, spec["routers"] + [f"pc_{sid}_0{i}" for i in range(1, spec["pcs"] + 1)])
-            record(no, title, None, "", path, 1, True, "workspace (network part)", "")
+        if kind in ("workspace", "dhcp", "web"):
+            gui_items.append((no, title, kind, dev, extra))
         else:
             by_pc.setdefault((dev, kind), []).append((no, title, extra))
 
@@ -387,64 +465,125 @@ def run_cropped(sid, ex, spec, folder, only):
     # the last command of the batch the ~39 lines it needs below it to reach the top of a
     # 953 px window (show interfaces = 33 lines, show ip protocols = 21).
     term_batches = []
+    first_filler = spec.get("filler", "show interfaces g0/0/0")  # 1941 / 2911 have no g0/0/0
     for (pc, kind), entries in by_pc.items():
-        if kind == "term":
-            term_batches.append((pc, entries[:4], "show interfaces g0/0/0"))
-            term_batches.append((pc, entries[4:], "show ip protocols"))
-    for pc, entries, filler in term_batches:
-        if not entries:
-            continue
+        if kind in ("term", "cli"):  # cli: the router's own CLI tab (ex_6-2 ②, CenterRT)
+            term_batches.append((pc, kind, entries[:4], first_filler))
+            term_batches.append((pc, kind, entries[4:], "show ip protocols"))
+    term_batches = [b for b in term_batches if b[2]]
+
+    def batch_commands(pc, entries, filler):
         rt = entries[0][2][0]
-        results = {no: term_show(pc, rt, cmd) for no, _t, (_rt, cmd) in entries}  # commands first
+        results = {no: term_show(pc, rt, cmd) for no, _t, (_rt, cmd) in entries}
         pt_gui.send(rt, "")  # a bare prompt line ends the last command's shot (as in the example)
-        time.sleep(1.0)
         pt_gui.run_command(rt, filler)
         pt_gui.run_command(rt, "show arp")  # a few lines more: ⑤⑪ were one line short without it
-        time.sleep(2.0)
-        if not pt_gui.open_device(pc):
-            print("could not open the window of", pc)
-            continue
-        pt_gui.ensure_size(pc)
-        print("Desktop tab:", pt_gui.click_control(pc, "Desktop", "TabItem"))
-        print("an open app closed first:", pt_gui.close_applet(pc))
-        print("Terminal button:", pt_gui.click_control(pc, "Terminal", "Button"))
-        print("Terminal Configuration OK:", pt_gui.click_control(pc, "OK", "Button"))
-        time.sleep(1.5)
-        for no, title, (_rt, cmd) in entries:
-            out, attempts, ok, note = results[no]
-            file = folder / f"{no:02d}_term_{pc}.png"
-            path, cropped = pt_gui.capture_cropped(pc, rel(file), cmd, rt + "#")
-            record(no, title, pc, cmd, path, attempts, ok and cropped,
-                   (note + "; " if note else "") + ("cropped" if cropped else "NOT cropped (whole window)"), out)
-        print("Terminal closed:", pt_gui.close_applet(pc))
-        print("closed:", pt_gui.close_device(pc))
+        if spec.get("filler"):  # show ip protocols is shorter than show interfaces (ex_6-2)
+            pt_gui.run_command(rt, "show ip interface brief")
+        return results
 
-    for (pc, kind), entries in by_pc.items():
-        if kind != "ping":
-            continue
+    def ping_commands(pc, entries):
         results = {}
         for no, _t, ip in entries:  # all pings first
             results[no] = ping(pc, ip)
             pt_gui.send(pc, "")  # a bare "C:\>" line ends the shot (as in the example)
-            time.sleep(1.0)
+            time.sleep(0.2)
         # Lines after the last ping, so that it can be scrolled to the top too (cut off the shot).
         pt_gui.run_command(pc, "ipconfig /all")
         pt_gui.run_command(pc, "ipconfig")
-        if not pt_gui.open_device(pc):
-            print("could not open the window of", pc)
-            continue
-        pt_gui.ensure_size(pc)
-        print("Desktop tab:", pt_gui.click_control(pc, "Desktop", "TabItem"))
-        print("Command Prompt button:", pt_gui.click_control(pc, "Command Prompt", "Button", timeout=1.5))
-        time.sleep(1.5)
-        for no, title, ip in entries:
-            out, attempts, ok, note = results[no]
-            file = folder / f"{no:02d}_ping_{pc}.png"
-            path, cropped = pt_gui.capture_cropped(pc, rel(file), "ping " + ip, "C:\\>")
-            record(no, title, pc, "ping " + ip, path, attempts, ok and cropped,
-                   note + ("; cropped" if cropped else "; NOT cropped (whole window)"), out)
-        print("closed:", pt_gui.close_device(pc))
+        return results
 
+    # Commands first, all of them, then only screen work (the user's idea, 2026-11-25: the shots
+    # waited for the commands of the next device). Every console is separate, so the commands
+    # of one device do not disturb the shots of another. Only a second batch on the same
+    # router must wait: it would push the first batch out of that console.
+    t_cmd = time.time()
+    pre = {}
+    first = {}  # the first batch of each router: all routers in a few calls (term_show_all)
+    for i, (pc, kind, entries, filler) in enumerate(term_batches):
+        first.setdefault(entries[0][2][0], i)
+    if first:
+        shown = term_show_all({term_batches[i][2][0][2][0]: [cmd for _no, _t, (_rt, cmd) in term_batches[i][2]]
+                               for i in first.values()})
+        fill = ["", "show arp"] + (["show ip interface brief"] if spec.get("filler") else [])
+        # a bare prompt ends the last command's shot; then the filler lines below it
+        cli_steps({rt: [fill[0], term_batches[i][3]] + fill[1:] for rt, i in first.items()})
+        for rt, i in first.items():
+            pre[("term", i)] = {no: shown[rt][cmd] for no, _t, (_rt, cmd) in term_batches[i][2]}
+    print(f"[time] router commands: {time.time() - t_cmd:.1f} s", flush=True)
+    ping_pre = {pc: ping_commands(pc, entries) for (pc, kind), entries in by_pc.items() if kind == "ping"}
+    print(f"[time] all commands first: {time.time() - t_cmd:.1f} s", flush=True)
+
+    # Screen work through pt_control.PT (HANDOFF 46): windows hidden, not closed (a retake in the
+    # same Packet Tracer session shows them again in ~0.17 s), one place per screen, one retry.
+    from pt_control import PT
+    ptc = PT()
+
+    for no, title, kind, dev, extra in gui_items:
+        if kind == "workspace":
+            file = folder / f"{no:02d}_workspace.png"
+            extra = spec["ws_extra"](sid) if spec.get("ws_extra") else []  # servers at the edge
+            path = shoot_workspace(file, spec["routers"] + pc_list(sid, spec) + extra, ptc)
+            record(no, title, None, "", path, 1, True, "workspace (network part)", "")
+        elif kind == "dhcp":  # ex_6-3 ②: the server's DHCP page
+            file = folder / f"{no:02d}_dhcp_{dev}.png"
+            for attempt in (1, 2):
+                path, text = ptc.dhcp(dev, rel(file))
+                ok = path is not None and ".11" in text and "serverPool" in text
+                if ok:
+                    break
+            record(no, title, dev, "Services > DHCP", path, attempt, ok,
+                   "dhcp page" if ok else "DHCP page not confirmed (serverPool / .11)", text[:500])
+        elif kind == "web":  # ex_6-3 ⑤: the PC's Web Browser
+            file = folder / f"{no:02d}_web_{dev}.png"
+            for attempt in (1, 2):
+                path, page = ptc.web(dev, extra, rel(file), expect="作業者")
+                ok = path is not None and "作業者" in page
+                if ok:
+                    break
+            record(no, title, dev, "browser " + extra, path, attempt, ok,
+                   "page shown" if ok else "page text not confirmed (作業者)", page[:500])
+
+    def shoot_console(dev, screen, shots):
+        """shots: [(no, title, command line, prompt, result, cmd)]. One retry for the shots
+        that did not crop (the window shown again first)."""
+        todo = list(shots)
+        done = set()
+        for attempt in (1, 2):
+            if not ptc.show(dev, screen):
+                print("could not bring up", screen, "on", dev)
+                continue
+            left = []
+            for no, title, line, prompt, (out, attempts, ok, note), cmd in todo:
+                file = folder / f"{no:02d}_{'ping' if screen == 'cmd' else screen}_{dev}.png"
+                path, cropped = pt_gui.capture_cropped(dev, rel(file), line, prompt)
+                if not cropped and attempt == 1:
+                    left.append((no, title, line, prompt, (out, attempts, ok, note), cmd))
+                    continue
+                record(no, title, dev, cmd, path, attempts, ok and cropped,
+                       (note + "; " if note else "") + ("cropped" if cropped else "NOT cropped (whole window)")
+                       + ("; shot retried" if attempt == 2 else ""), out)
+                done.add(no)
+            ptc.leave(dev, screen)
+            if not left:
+                return
+            todo = left
+        for no, title, _line, _p, (out, attempts, _ok, note), cmd in todo:  # window never came up
+            if no not in done:
+                record(no, title, dev, cmd, None, attempts, False, "window did not come up", out)
+
+    for i, (pc, kind, entries, filler) in enumerate(term_batches):
+        rt = entries[0][2][0]
+        results = pre.get(("term", i)) or batch_commands(pc, entries, filler)
+        shoot_console(pc, kind, [(no, title, cmd, rt + "#", results[no], cmd)
+                                 for no, title, (_rt, cmd) in entries])
+
+    for (pc, kind), entries in by_pc.items():
+        if kind == "ping":
+            shoot_console(pc, "cmd", [(no, title, "ping " + ip, "C:\\>", ping_pre[pc][no], "ping " + ip)
+                                      for no, title, ip in entries])
+
+    ptc.save_log(folder / "ops_log.json")
     (folder / "manifest.json").write_text(
         json.dumps([manifest[k] for k in sorted(manifest)], ensure_ascii=False, indent=2), encoding="utf-8")
     print("\n===== summary")
@@ -557,6 +696,10 @@ EXERCISES = {
     "3-1": {"pcs": 1, "svrs": 0, "switches": [], "plan": plan_3_1, "router_setup": False},
     "3-3": {"pcs": 2, "svrs": 0, "switches": [], "plan": plan_3_3, "router_setup": False},
 }
+# one table per exercise from 6-1 on (exercises.py)
+from exercises import EX as _EX, shoot_spec as _shoot_spec  # noqa: E402
+
+EXERCISES.update({_k: _shoot_spec(_e) for _k, _e in _EX.items()})
 
 
 def main():
@@ -564,9 +707,15 @@ def main():
         print(__doc__)
         return 1
     sid = sys.argv[1]
+    from screen import check_sid
+    if check_sid(sid):
+        print("stop: " + check_sid(sid))
+        return 1
     only = {int(x) for x in arg("--only", "").split(",") if x.strip()}
     ex = arg("--ex", "3-4")
     spec = EXERCISES[ex]
+    if spec.get("routers_fn"):  # router names that carry the student number (ex_6-3)
+        spec = dict(spec, routers=spec["routers_fn"](sid))
     rt = f"rt_{sid}_01"
     folder = evidence_dir(sid, ex)
     folder.mkdir(parents=True, exist_ok=True)
@@ -575,8 +724,11 @@ def main():
         print("stop: Windows is locked. Unlock the PC first.")
         return 2
     keep_awake()  # a long run once ended on the lock screen; released when the process exits
+    from send_cmd import speed_up_loader
+    speed_up_loader()  # loader round trips ~1 s -> ~0.03 s (2026-11-25)
+    print("select tool:", pt_gui.ensure_select_tool())
     names = device_names()
-    pcs = [f"pc_{sid}_0{i}" for i in range(1, spec["pcs"] + 1)]
+    pcs = pc_list(sid, spec)
     routers = spec.get("routers", [rt])
     need = (routers + pcs + [f"svr_{sid}_0{i}" for i in range(1, spec["svrs"] + 1)]
             + [s.format(sid=sid) for s in spec["switches"]])
