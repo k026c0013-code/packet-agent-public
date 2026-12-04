@@ -610,13 +610,22 @@ def renew_parallel(groups, tries=8):
 
 
 def ping_ok(src, dst, tries=6, interval=12):
+    """Ping until 3+ replies. Reads the output every 0.5 s and moves on as soon as the ping
+    has finished ("Ping statistics"), instead of always sleeping `interval` s (2026-12-04:
+    the fixed 12 s x 3 tries was 36 of the 41 s of a build). `interval` is now the cap."""
+    get = f"ipc.network().getDevice({json.dumps(src)}).getCommandLine().getOutput()"
     for i in range(1, tries + 1):
         run(f"ipc.network().getDevice({json.dumps(src)}).getCommandLine().enterCommand('ping {dst}'); 'ok'")
-        time.sleep(interval)
-        _, body = run(f"ipc.network().getDevice({json.dumps(src)}).getCommandLine().getOutput()")
-        block = body[body.rfind("ping " + dst):]
+        fast_forward()  # as shoot_all's pings (pt_gui.run_command ff=True): the ping ends at once
+        t, block = time.time(), ""
+        while time.time() - t < interval:
+            time.sleep(0.5)
+            _, body = run(get)
+            block = body[body.rfind("ping " + dst):]
+            if "Ping statistics" in block or "Lost =" in block:
+                break
         replies = block.count("Reply from " + dst)
-        print(f"ping {src} -> {dst} try {i}: {replies} replies", flush=True)
+        print(f"ping {src} -> {dst} try {i}: {replies} replies ({time.time() - t:.1f} s)", flush=True)
         if replies >= 3:
             return True
     return False

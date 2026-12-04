@@ -3,6 +3,7 @@
 Usage:
     python start_pt.py                 # uses packet_agent_ouhuku.pkt
     python start_pt.py --pkt other.pkt
+    python start_pt.py --prestart      # hotkey launcher: load in the background, then minimize
 
 What a person used to do by hand, and what this does instead (verified 2026-11-10):
 - Starting Packet Tracer and opening the .pkt: `explorer.exe <pkt>` opens it with the .pkt file
@@ -29,6 +30,7 @@ from screen import OUT, dpi_aware, is_locked
 HERE = Path(__file__).resolve().parent
 DEFAULT_PKT = HERE / "packet_agent_ouhuku.pkt"
 GRANT_TEXT = "requires script access to Cisco Packet Tracer"
+PRESTART_FLAG = OUT / "prestart.flag"  # exists while a --prestart run is loading Packet Tracer
 
 
 def arg(flag, default=None):
@@ -59,16 +61,38 @@ def loader_alive(timeout=3.0):
     return False
 
 
-def pt_running():
-    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq PacketTracer.exe", "/NH"],
-                         capture_output=True, text=True, errors="replace").stdout
-    return "PacketTracer.exe" in out
+class _ProcessEntry(ctypes.Structure):
+    _fields_ = [("dwSize", ctypes.c_ulong), ("cntUsage", ctypes.c_ulong),
+                ("th32ProcessID", ctypes.c_ulong), ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", ctypes.c_ulong), ("cntThreads", ctypes.c_ulong),
+                ("th32ParentProcessID", ctypes.c_ulong), ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", ctypes.c_ulong), ("szExeFile", ctypes.c_wchar * 260)]
 
 
 def pt_pids():
-    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq PacketTracer.exe", "/FO", "CSV", "/NH"],
-                         capture_output=True, text=True, errors="replace").stdout
-    return {int(line.split('","')[1]) for line in out.splitlines() if "PacketTracer" in line}
+    """PIDs of PacketTracer.exe, from a Toolhelp snapshot (no child process).
+
+    This used to run `tasklist` every 0.25 s. From pythonw (the hotkey's --prestart) each call
+    opened a console, i.e. a Windows Terminal window flashing open and shut dozens of times,
+    and Packet Tracer took 50 s to load instead of 23-32 s (2026-12-04)."""
+    k32 = ctypes.windll.kernel32
+    k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    pids, e = set(), _ProcessEntry()
+    e.dwSize = ctypes.sizeof(_ProcessEntry)
+    try:
+        ok = k32.Process32FirstW(ctypes.c_void_p(snap), ctypes.byref(e))
+        while ok:
+            if e.szExeFile.lower() == "packettracer.exe":
+                pids.add(e.th32ProcessID)
+            ok = k32.Process32NextW(ctypes.c_void_p(snap), ctypes.byref(e))
+    finally:
+        k32.CloseHandle(ctypes.c_void_p(snap))
+    return pids
+
+
+def pt_running():
+    return bool(pt_pids())
 
 
 def main_windows():
@@ -141,11 +165,20 @@ def start(pkt, timeout=180):
             maximize(wins[0])
         return 0
     if running:
-        # Maybe the question is still waiting from an earlier start; answer only that one.
-        for w in main_windows():
-            if pkt.name in w.window_text() or w.window_text() == "Cisco Packet Tracer":
-                grant_if_asked(w)
-        if loader_alive(timeout=10):
+        # A --prestart run (started by the hotkey launcher) may still be loading Packet Tracer:
+        # wait for it instead of giving up after 10 s.
+        wait_end = time.time() + 10
+        if PRESTART_FLAG.exists() and time.time() - PRESTART_FLAG.stat().st_mtime < timeout:
+            wait_end = PRESTART_FLAG.stat().st_mtime + timeout
+            print("a prestart is still loading Packet Tracer: waiting for it", flush=True)
+        while True:
+            # Maybe the question is still waiting from an earlier start; answer only that one.
+            for w in main_windows():
+                if pkt.name in w.window_text() or w.window_text() == "Cisco Packet Tracer":
+                    grant_if_asked(w)
+            if loader_alive(timeout=2) or time.time() > wait_end:
+                break
+        if loader_alive(timeout=3):
             maximize(main_windows()[0])
             print("loader answering", flush=True)
             return 0
@@ -175,6 +208,12 @@ def start(pkt, timeout=180):
     return 2
 
 
+def minimize():
+    for w in main_windows():
+        ctypes.windll.user32.ShowWindow(w.handle, 6)  # SW_MINIMIZE
+    print("minimized (prestart): run_assignment maximizes it again", flush=True)
+
+
 def main():
     if is_locked():
         print("stop: Windows is locked. Unlock the PC first.")
@@ -183,7 +222,34 @@ def main():
     if not pkt.exists():
         print(f"stop: {pkt} not found")
         return 2
-    return start(pkt)
+    if "--prestart" not in sys.argv:
+        return start(pkt)
+    # --prestart: started by a hotkey launcher when its key is pressed, while Claude is still
+    # reading the assignment. Loads Packet Tracer, then minimizes it so it does not cover Chrome.
+    if pt_running():
+        dpi_aware()
+        if main_windows():  # a real Packet Tracer window: ready (loader) or a person's own file
+            print("prestart: Packet Tracer is already open: nothing to do", flush=True)
+            return 0
+        # Processes but no window: Packet Tracer is still closing (each instance has a second,
+        # windowless process that lingers a few seconds; 2026-12-04 the prestart saw it and
+        # skipped). Wait for them to end, then start.
+        end = time.time() + 30
+        while pt_running() and not main_windows() and time.time() < end:
+            time.sleep(0.5)
+        if pt_running():
+            print("prestart: Packet Tracer did not finish closing (or opened): nothing to do", flush=True)
+            return 0
+        print("prestart: the closing Packet Tracer has ended: starting", flush=True)
+    OUT.mkdir(exist_ok=True)
+    PRESTART_FLAG.write_text(str(time.time()), encoding="utf-8")
+    try:
+        code = start(pkt)
+    finally:
+        PRESTART_FLAG.unlink(missing_ok=True)
+    if code == 0:
+        minimize()
+    return code
 
 
 if __name__ == "__main__":
